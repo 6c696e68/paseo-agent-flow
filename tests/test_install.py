@@ -1,0 +1,1377 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INSTALL = REPO_ROOT / "install.py"
+ROLES = json.loads(
+    (REPO_ROOT / "profiles" / "profiles.json").read_text(encoding="utf-8")
+)
+ROLE_BY_ID = {role["id"]: role for role in ROLES}
+
+BEGIN = "[paseo-agent-flow begin]"
+END = "[paseo-agent-flow end]"
+CLAUDE_MATCHER = (
+    r"^(Read|AskUserQuestion|ExitPlanMode|EnterPlanMode|Bash|Grep|Agent|Task|"
+    r"WebFetch|NotebookRead|ReadMcpResourceTool|CronCreate|ScheduleWakeup|"
+    r"mcp__paseo__.*|mcp__claude-in-chrome__.*|mcp__computer-use__.*)$"
+)
+
+
+class InstallerTestBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.home = self.root / "paseo-home"
+        self.user_home = self.root / "user-home"
+        self.backups = self.root / "backups"
+        self.home.mkdir()
+        self.user_home.mkdir()
+
+    @property
+    def config_path(self):
+        return self.home / "config.json"
+
+    def write_json(self, path, data):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    def read_json(self, path):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    def run_install(self, command="plan", *extra, check=True):
+        cmd = [
+            sys.executable,
+            str(INSTALL),
+            command,
+            "--home",
+            str(self.home),
+            "--user-home",
+            str(self.user_home),
+            "--backup-dir",
+            str(self.backups),
+            "--no-reload",
+        ] + list(extra)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        if check:
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg="command failed: %s\nstdout:\n%s\nstderr:\n%s"
+                % (cmd, proc.stdout, proc.stderr),
+            )
+        return proc
+
+    def run_install_home_only(self, command="plan", *extra, env=None, check=True):
+        cmd = [
+            sys.executable,
+            str(INSTALL),
+            command,
+            "--home",
+            str(self.home),
+            "--no-reload",
+        ] + list(extra)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        if check:
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg="command failed: %s\nstdout:\n%s\nstderr:\n%s"
+                % (cmd, proc.stdout, proc.stderr),
+            )
+        return proc
+
+    def write_models(self, data, name="models.json"):
+        path = self.root / name
+        self.write_json(path, data)
+        return path
+
+    def installed_prompt(self):
+        return self.read_json(self.config_path)["daemon"]["appendSystemPrompt"]
+
+    def block_inner(self, prompt):
+        lines = prompt.splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if line.strip() == BEGIN)
+        end = next(i for i, line in enumerate(lines) if line.strip() == END)
+        return "".join(lines[start + 1 : end])
+
+    def snapshot(self):
+        entries = {}
+        for base in (self.home, self.user_home, self.backups):
+            if not base.exists():
+                continue
+            for path in sorted(base.rglob("*")):
+                if path.is_file():
+                    entries[str(path)] = path.read_bytes()
+        return entries
+
+
+class PlanAndApplyTests(InstallerTestBase):
+    def test_plan_writes_nothing(self):
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": "FOREIGN", "agentProfiles": []}},
+        )
+        before = self.snapshot()
+        proc = self.run_install("plan")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.backups.exists())
+        self.assertIn("daemon.appendSystemPrompt", proc.stdout)
+        self.assertIn("status: changes pending", proc.stdout)
+
+        default_proc = subprocess.run(
+            [
+                sys.executable,
+                str(INSTALL),
+                "--home",
+                str(self.home),
+                "--user-home",
+                str(self.user_home),
+                "--backup-dir",
+                str(self.backups),
+                "--no-reload",
+            ],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(default_proc.returncode, 0, msg=default_proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_apply_on_foreign_config_and_idempotent_second_apply(self):
+        foreign_prompt = "FOREIGN PROMPT\n\n"
+        foreign_profile = {
+            "id": "foreign",
+            "name": "Foreign",
+            "provider": "p",
+            "model": "m",
+        }
+        self.write_json(
+            self.config_path,
+            {
+                "daemon": {
+                    "appendSystemPrompt": foreign_prompt,
+                    "agentProfiles": [foreign_profile],
+                    "otherDaemonKey": {"nested": [1, 2]},
+                },
+                "theme": "dark",
+            },
+        )
+        proc = self.run_install("apply")
+        self.assertIn("needs a model", proc.stdout)
+
+        config = self.read_json(self.config_path)
+        prompt = config["daemon"]["appendSystemPrompt"]
+        self.assertTrue(prompt.startswith(foreign_prompt))
+        block_part = prompt[len(foreign_prompt) :]
+        self.assertTrue(block_part.startswith(BEGIN + "\n"))
+        self.assertTrue(block_part.endswith(END))
+        self.assertNotIn("{{", prompt)
+        block = self.block_inner(prompt)
+        self.assertIn(str(self.home / "flow"), block)
+        self.assertIn(str(self.backups), block)
+        self.assertIn("120000", block)
+        self.assertEqual(config["daemon"]["agentProfiles"], [foreign_profile])
+        self.assertEqual(config["theme"], "dark")
+        self.assertEqual(config["daemon"]["otherDaemonKey"], {"nested": [1, 2]})
+
+        flow_dir = self.home / "flow"
+        self.assertTrue((flow_dir / "lead.md").is_file())
+        self.assertTrue((flow_dir / "playbooks" / "feature-map.md").is_file())
+        self.assertTrue((flow_dir / "install.json").is_file())
+        self.assertFalse((flow_dir / "core.md").exists())
+        self.assertNotIn("{{", (flow_dir / "lead.md").read_text(encoding="utf-8"))
+
+        manifest = self.read_json(flow_dir / "install.json")
+        backup_root = Path(manifest["backup"])
+        self.assertTrue(backup_root.is_dir())
+        self.assertTrue((backup_root / str(self.config_path).lstrip("/")).is_file())
+        self.assertEqual(
+            (backup_root / str(self.config_path).lstrip("/")).read_text(
+                encoding="utf-8"
+            ),
+            json.dumps(
+                {
+                    "daemon": {
+                        "appendSystemPrompt": foreign_prompt,
+                        "agentProfiles": [foreign_profile],
+                        "otherDaemonKey": {"nested": [1, 2]},
+                    },
+                    "theme": "dark",
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+
+        verify = self.run_install("verify")
+        self.assertEqual(verify.returncode, 0)
+        self.assertIn("prompt block: ok", verify.stdout)
+        self.assertIn("token estimate:", verify.stdout)
+
+        snapshot = self.snapshot()
+        second = self.run_install("apply")
+        self.assertIn("no changes", second.stdout)
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_replace_prompt_and_uninstall_restore_original(self):
+        original_prompt = "ORIGINAL FOREIGN PROMPT\nSECOND LINE"
+        existing_profiles = [
+            {
+                "id": "unrelated",
+                "name": "Unrelated",
+                "provider": "keep",
+                "model": "keep-model",
+            },
+            {
+                "id": "peer",
+                "name": "Peer",
+                "icon": "hammer",
+                "color": "orange",
+                "provider": "old-provider",
+                "model": "old-model",
+                "modeId": "build",
+                "thinkingOptionId": "high",
+                "options": {"fast_mode": True},
+                "notes": "old peer notes",
+                "systemPrompt": "old peer prompt",
+            },
+            {
+                "id": "custom-lead",
+                "name": "LEAD",
+                "provider": "lead-provider",
+                "model": "lead-model",
+                "notes": "old lead notes",
+            },
+        ]
+        self.write_json(
+            self.config_path,
+            {
+                "daemon": {
+                    "appendSystemPrompt": original_prompt,
+                    "agentProfiles": existing_profiles,
+                },
+                "extra": {"keep": True},
+            },
+        )
+        models = self.write_models(
+            {
+                "scout": {"provider": "scout-provider", "model": "scout-model"},
+                "cheap": {"provider": "cheap-provider", "model": "cheap-model"},
+                "default": {
+                    "provider": "default-provider",
+                    "model": "default-model",
+                    "modeId": "default-mode",
+                },
+            }
+        )
+        self.run_install(
+            "apply",
+            "--models",
+            str(models),
+            "--replace-prompt",
+            "--drop-profile-prompts",
+        )
+
+        config = self.read_json(self.config_path)
+        daemon = config["daemon"]
+        prompt = daemon["appendSystemPrompt"]
+        self.assertTrue(prompt.startswith(BEGIN + "\n"))
+        self.assertTrue(prompt.endswith(END))
+        self.assertNotIn("ORIGINAL FOREIGN PROMPT", prompt)
+        self.assertNotIn(BEGIN, self.block_inner(prompt))
+
+        profiles = {p["id"]: p for p in daemon["agentProfiles"]}
+        self.assertEqual(daemon["agentProfiles"][0]["id"], "unrelated")
+        self.assertEqual(daemon["agentProfiles"][1]["id"], "peer")
+        peer = profiles["peer"]
+        self.assertEqual(peer["notes"], ROLE_BY_ID["peer"]["notes"])
+        self.assertNotIn("systemPrompt", peer)
+        self.assertEqual(peer["provider"], "old-provider")
+        self.assertEqual(peer["model"], "old-model")
+        self.assertEqual(peer["modeId"], "build")
+        self.assertEqual(peer["thinkingOptionId"], "high")
+        self.assertEqual(peer["options"], {"fast_mode": True})
+
+        lead_like = profiles["custom-lead"]
+        self.assertEqual(lead_like["notes"], ROLE_BY_ID["lead"]["notes"])
+        self.assertEqual(lead_like["provider"], "lead-provider")
+        self.assertEqual(lead_like["model"], "lead-model")
+
+        scout = profiles["scout"]
+        self.assertEqual(scout["provider"], "scout-provider")
+        self.assertEqual(scout["model"], "scout-model")
+        self.assertEqual(scout["notes"], ROLE_BY_ID["scout"]["notes"])
+        self.assertNotIn("tier", scout)
+        peer_strong = profiles["peer-strong"]
+        self.assertEqual(peer_strong["provider"], "default-provider")
+        self.assertEqual(peer_strong["model"], "default-model")
+        self.assertEqual(peer_strong["modeId"], "default-mode")
+        self.assertNotIn("tier", peer_strong)
+        researcher = profiles["researcher"]
+        self.assertEqual(researcher["provider"], "cheap-provider")
+        self.assertEqual(researcher["model"], "cheap-model")
+        self.assertNotIn("tier", researcher)
+
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(
+            manifest["previous_prompt_outside"],
+            {"before": original_prompt, "after": ""},
+        )
+        self.assertEqual(manifest["profile_notes"]["peer"]["value"], "old peer notes")
+        self.assertEqual(
+            manifest["profile_system_prompts"]["peer"]["value"], "old peer prompt"
+        )
+
+        # Edit a matched model after install; uninstall must keep it.
+        config = self.read_json(self.config_path)
+        for profile in config["daemon"]["agentProfiles"]:
+            if profile["id"] == "peer":
+                profile["provider"] = "new-provider"
+                profile["model"] = "new-model"
+        self.write_json(self.config_path, config)
+
+        # A user file in the flow directory must survive uninstall.
+        user_file = self.home / "flow" / "user-note.txt"
+        user_file.write_text("keep me\n", encoding="utf-8")
+
+        self.run_install("uninstall")
+        restored = self.read_json(self.config_path)
+        self.assertEqual(restored["daemon"]["appendSystemPrompt"], original_prompt)
+        restored_profiles = {p["id"]: p for p in restored["daemon"]["agentProfiles"]}
+        self.assertNotIn("scout", restored_profiles)
+        self.assertNotIn("peer-strong", restored_profiles)
+        self.assertNotIn("researcher", restored_profiles)
+        self.assertEqual(restored_profiles["peer"]["notes"], "old peer notes")
+        self.assertEqual(restored_profiles["peer"]["systemPrompt"], "old peer prompt")
+        self.assertEqual(restored_profiles["peer"]["provider"], "new-provider")
+        self.assertEqual(restored_profiles["peer"]["model"], "new-model")
+        self.assertEqual(restored_profiles["peer"]["modeId"], "build")
+        self.assertEqual(restored_profiles["custom-lead"]["notes"], "old lead notes")
+        self.assertEqual(restored_profiles["unrelated"], existing_profiles[0])
+        self.assertEqual(
+            [p["id"] for p in restored["daemon"]["agentProfiles"]],
+            ["unrelated", "peer", "custom-lead"],
+        )
+        self.assertEqual(restored["extra"], {"keep": True})
+        self.assertTrue(user_file.is_file())
+        self.assertFalse((self.home / "flow" / "lead.md").exists())
+        self.assertFalse((self.home / "flow" / "install.json").exists())
+        self.assertFalse((self.home / "flow" / "playbooks").exists())
+        verify = self.run_install("verify", check=False)
+        self.assertNotEqual(verify.returncode, 0)
+
+    def test_uninstall_restores_absent_keys_and_separator(self):
+        original_prompt = "NO TRAILING NEWLINE"
+        self.write_json(
+            self.config_path,
+            {"top": 1, "daemon": {"appendSystemPrompt": original_prompt}},
+        )
+        self.run_install("apply", "--replace-prompt")
+        self.assertEqual(
+            self.read_json(self.config_path)["daemon"],
+            {"appendSystemPrompt": self.installed_prompt()},
+        )
+        self.run_install("uninstall")
+        config = self.read_json(self.config_path)
+        self.assertEqual(
+            config, {"top": 1, "daemon": {"appendSystemPrompt": original_prompt}}
+        )
+
+        # Normal apply adds a separator newline when the foreign prompt lacks one.
+        self.write_json(self.config_path, {"daemon": {"appendSystemPrompt": "FOREIGN"}})
+        self.run_install("apply")
+        self.assertTrue(self.installed_prompt().startswith("FOREIGN\n" + BEGIN + "\n"))
+        self.run_install("uninstall")
+        self.assertEqual(
+            self.read_json(self.config_path)["daemon"]["appendSystemPrompt"], "FOREIGN"
+        )
+
+        # Installed on an empty config object: keys that did not exist are removed.
+        self.write_json(self.config_path, {})
+        self.run_install("apply", "--replace-prompt")
+        self.run_install("uninstall")
+        self.assertEqual(self.read_json(self.config_path), {})
+
+    def test_models_selection_created_and_needs_model(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        models = self.write_models(
+            {
+                "lead": {"provider": "lead-p", "model": "lead-m"},
+                "cheap": {"provider": "cheap-p", "model": "cheap-m"},
+                "default": {
+                    "provider": "default-p",
+                    "model": "default-m",
+                    "options": {"a": 1},
+                },
+            }
+        )
+        self.run_install("apply", "--models", str(models))
+        config = self.read_json(self.config_path)
+        profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"]}
+        self.assertEqual(len(profiles), 10)
+        self.assertEqual(profiles["lead"]["provider"], "lead-p")
+        self.assertEqual(profiles["lead"]["model"], "lead-m")
+        self.assertEqual(profiles["peer"]["provider"], "cheap-p")
+        self.assertEqual(profiles["reviewer"]["provider"], "cheap-p")
+        self.assertEqual(profiles["peer-strong"]["provider"], "default-p")
+        self.assertEqual(profiles["peer-strong"]["options"], {"a": 1})
+        self.assertEqual(profiles["lead"]["name"], "Lead")
+        self.assertEqual(profiles["lead"]["icon"], ROLE_BY_ID["lead"]["icon"])
+        self.assertEqual(profiles["lead"]["color"], ROLE_BY_ID["lead"]["color"])
+        self.assertEqual(profiles["lead"]["notes"], ROLE_BY_ID["lead"]["notes"])
+        for profile in profiles.values():
+            self.assertNotIn("tier", profile)
+        self.assertEqual(
+            [p["id"] for p in config["daemon"]["agentProfiles"]],
+            [r["id"] for r in ROLES],
+        )
+        verify = self.run_install("verify")
+        self.assertEqual(verify.returncode, 0)
+
+        # Without a models file nothing is created and each role is listed.
+        self.home = self.root / "paseo-home-2"
+        self.home.mkdir()
+        self.write_json(self.config_path, {"daemon": {}})
+        proc = self.run_install("apply")
+        self.assertNotIn("agentProfiles", self.read_json(self.config_path)["daemon"])
+        for role in ROLES:
+            self.assertIn("%s: needs a model" % role["id"], proc.stdout)
+        verify = self.run_install("verify")
+        self.assertEqual(verify.returncode, 0)
+
+    def test_broken_json_missing_config_and_models_fail_without_writes(self):
+        self.config_path.write_text("{not json", encoding="utf-8")
+        before = self.snapshot()
+        for command in ("plan", "apply", "verify", "uninstall"):
+            proc = self.run_install(command, check=False)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("not valid JSON", proc.stderr)
+            self.assertNotIn("not json", proc.stdout + proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.home / "flow").exists())
+
+        self.config_path.unlink()
+        before = self.snapshot()
+        proc = self.run_install("apply", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not found", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+        self.write_json(self.config_path, {"daemon": None})
+        before = self.snapshot()
+        proc = self.run_install("apply", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("must be an object", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+        self.write_json(self.config_path, {"daemon": {}})
+        bad_models = self.root / "bad-models.json"
+        bad_models.write_text("{broken", encoding="utf-8")
+        before = self.snapshot()
+        proc = self.run_install("apply", "--models", str(bad_models), check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not valid JSON", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_marker_errors_write_nothing(self):
+        cases = [
+            "prefix\n" + BEGIN + "\nbody\n",
+            BEGIN + "\nbody\n" + END + "\n" + BEGIN + "\nbody\n" + END + "\n",
+            END + "\nbody\n",
+            END + "\nbody\n" + BEGIN + "\n",
+        ]
+        for prompt in cases:
+            self.write_json(
+                self.config_path, {"daemon": {"appendSystemPrompt": prompt}}
+            )
+            before = self.snapshot()
+            proc = self.run_install("apply", check=False)
+            self.assertEqual(proc.returncode, 1, msg=proc.stdout + proc.stderr)
+            self.assertIn("marker", proc.stderr)
+            self.assertEqual(self.snapshot(), before)
+            self.assertFalse((self.home / "flow").exists())
+            self.assertFalse(self.backups.exists())
+
+    def test_other_keys_order_and_file_mode_preserved(self):
+        original = {
+            "zFirst": 1,
+            "daemon": {
+                "appendSystemPrompt": "FOREIGN",
+                "theme": "keep",
+                "agentProfiles": [
+                    {
+                        "id": "lead",
+                        "name": "Lead",
+                        "provider": "p",
+                        "model": "m",
+                        "notes": "old",
+                    }
+                ],
+                "lastDaemonKey": True,
+            },
+            "aLast": {"deep": [1, {"x": 2}]},
+        }
+        self.write_json(self.config_path, original)
+        os.chmod(self.config_path, 0o600)
+        self.run_install("apply")
+        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), 0o600)
+        config = self.read_json(self.config_path)
+        self.assertEqual(list(config.keys()), ["zFirst", "daemon", "aLast"])
+        self.assertEqual(
+            list(config["daemon"].keys()),
+            ["appendSystemPrompt", "theme", "agentProfiles", "lastDaemonKey"],
+        )
+        self.assertEqual(config["zFirst"], 1)
+        self.assertEqual(config["aLast"], original["aLast"])
+        self.assertEqual(config["daemon"]["theme"], "keep")
+        self.assertTrue(config["daemon"]["lastDaemonKey"])
+        profile = config["daemon"]["agentProfiles"][0]
+        self.assertEqual(profile["provider"], "p")
+        self.assertEqual(profile["model"], "m")
+        self.assertEqual(profile["notes"], ROLE_BY_ID["lead"]["notes"])
+        self.assertNotIn("tier", profile)
+
+    def test_backup_includes_existing_flow_dir_and_timestamp(self):
+        original_config_text = '{"daemon": {"appendSystemPrompt": "FOREIGN"}}\n'
+        self.config_path.write_text(original_config_text, encoding="utf-8")
+        old_flow = self.home / "flow" / "playbooks"
+        old_flow.mkdir(parents=True)
+        (old_flow / "custom.md").write_text("user playbook\n", encoding="utf-8")
+        self.run_install("apply")
+        backup_dirs = [path for path in self.backups.iterdir() if path.is_dir()]
+        self.assertEqual(len(backup_dirs), 1)
+        backup_dir = backup_dirs[0]
+        self.assertRegex(backup_dir.name, r"^\d{8}-\d{6}(-\d+)?$")
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(manifest["backup"], str(backup_dir))
+        backed_config = backup_dir / str(self.config_path).lstrip("/")
+        self.assertEqual(
+            backed_config.read_text(encoding="utf-8"), original_config_text
+        )
+        backed_flow = backup_dir / str(self.home / "flow").lstrip("/")
+        self.assertEqual(
+            (backed_flow / "playbooks" / "custom.md").read_text(encoding="utf-8"),
+            "user playbook\n",
+        )
+        self.assertTrue((backed_flow / "install.json").is_file() is False)
+
+    def test_backup_failure_stops_with_nothing_changed(self):
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": "FOREIGN", "agentProfiles": []}},
+        )
+        self.backups.write_text("not a directory\n", encoding="utf-8")
+        before = self.snapshot()
+        proc = self.run_install("apply", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("backup failed", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.home / "flow").exists())
+
+    def test_verify_detects_tampering_and_estimates_tokens(self):
+        self.write_json(
+            self.config_path, {"daemon": {"appendSystemPrompt": "FOREIGN\n"}}
+        )
+        models = self.write_models({"default": {"provider": "p", "model": "m"}})
+        self.run_install("apply", "--models", str(models))
+        verify = self.run_install("verify", "--models", str(models))
+        inner = self.block_inner(self.installed_prompt())
+        self.assertIn("token estimate: %d" % (len(inner) // 4), verify.stdout)
+
+        config = self.read_json(self.config_path)
+        config["daemon"]["agentProfiles"][0]["notes"] = "tampered"
+        self.write_json(self.config_path, config)
+        verify = self.run_install("verify", "--models", str(models), check=False)
+        self.assertEqual(verify.returncode, 1)
+        self.assertIn("notes: mismatch", verify.stdout)
+
+        # Restore by re-applying, then tamper with the prompt block.
+        self.run_install("apply", "--models", str(models))
+        prompt = self.installed_prompt()
+        self.write_json(
+            self.config_path,
+            {
+                "daemon": {
+                    "appendSystemPrompt": prompt.replace("PASEO AGENT FLOW", "TAMPERED")
+                }
+            },
+        )
+        verify = self.run_install("verify", "--models", str(models), check=False)
+        self.assertEqual(verify.returncode, 1)
+        self.assertIn("prompt block: mismatch", verify.stdout)
+
+        # Re-apply fixes the block, then tamper with an installed flow file.
+        self.run_install("apply", "--models", str(models))
+        lead = self.home / "flow" / "lead.md"
+        lead.write_text(lead.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
+        verify = self.run_install("verify", "--models", str(models), check=False)
+        self.assertEqual(verify.returncode, 1)
+        self.assertIn("flow file %s: mismatch" % lead, verify.stdout)
+
+
+class HookTests(InstallerTestBase):
+    def test_claude_hooks_added_once_and_removed_on_uninstall(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        settings_path = self.user_home / ".claude" / "settings.json"
+        original_settings = {
+            "theme": "dark",
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "^Bash$",
+                        "hooks": [{"type": "command", "command": "echo existing"}],
+                    }
+                ],
+                "PostToolUse": [{"matcher": ".*", "hooks": []}],
+            },
+        }
+        self.write_json(settings_path, original_settings)
+        original_settings_text = settings_path.read_text(encoding="utf-8")
+
+        self.run_install("apply", "--hooks", "claude,opencode,pi")
+        claude_hook = self.user_home / ".claude" / "hooks" / "paseo-lead-read-budget.py"
+        opencode_hook = (
+            self.user_home
+            / ".config"
+            / "opencode"
+            / "plugins"
+            / "paseo-questions-up.js"
+        )
+        pi_hook = (
+            self.user_home / ".pi" / "agent" / "extensions" / "paseo-questions-up.ts"
+        )
+        self.assertTrue(claude_hook.is_file())
+        self.assertTrue(opencode_hook.is_file())
+        self.assertTrue(pi_hook.is_file())
+        self.assertEqual(stat.S_IMODE(claude_hook.stat().st_mode), 0o755)
+        self.assertEqual(
+            claude_hook.read_bytes(),
+            (REPO_ROOT / "hooks" / "claude" / "paseo-lead-read-budget.py").read_bytes(),
+        )
+        self.assertEqual(
+            opencode_hook.read_bytes(),
+            (REPO_ROOT / "hooks" / "opencode" / "paseo-questions-up.js").read_bytes(),
+        )
+        self.assertEqual(
+            pi_hook.read_bytes(),
+            (REPO_ROOT / "hooks" / "pi" / "paseo-questions-up.ts").read_bytes(),
+        )
+
+        settings = self.read_json(settings_path)
+        self.assertEqual(settings["theme"], "dark")
+        self.assertEqual(
+            settings["hooks"]["PostToolUse"], original_settings["hooks"]["PostToolUse"]
+        )
+        pre = settings["hooks"]["PreToolUse"]
+        self.assertEqual(len(pre), 2)
+        self.assertEqual(pre[0], original_settings["hooks"]["PreToolUse"][0])
+        self.assertEqual(pre[1]["matcher"], CLAUDE_MATCHER)
+        expected_command = (
+            "if [ -n \"$PASEO_AGENT_ID\" ]; then python3 '%s'; fi" % claude_hook
+        )
+        self.assertEqual(
+            pre[1]["hooks"],
+            [{"type": "command", "command": expected_command}],
+        )
+
+        backup_root = Path(
+            self.read_json(self.home / "flow" / "install.json")["backup"]
+        )
+        backed_settings = backup_root / str(settings_path).lstrip("/")
+        self.assertEqual(
+            backed_settings.read_text(encoding="utf-8"), original_settings_text
+        )
+
+        # Second apply is a no-op and does not duplicate the entry.
+        before = self.snapshot()
+        second = self.run_install("apply", "--hooks", "claude,opencode,pi")
+        self.assertIn("no changes", second.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.read_json(settings_path)["hooks"]["PreToolUse"]), 2)
+
+        self.run_install("uninstall")
+        settings = self.read_json(settings_path)
+        self.assertEqual(settings, original_settings)
+        self.assertFalse(claude_hook.exists())
+        self.assertFalse(opencode_hook.exists())
+        self.assertFalse(pi_hook.exists())
+
+    def test_hook_entry_added_once_when_user_home_has_a_quote(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        self.user_home = self.user_home / "O'Brien home"
+        self.user_home.mkdir(parents=True)
+        settings_path = self.user_home / ".claude" / "settings.json"
+        for _ in range(3):
+            proc = self.run_install("apply", "--hooks", "claude")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.read_json(settings_path)["hooks"]["PreToolUse"]), 1)
+
+    def test_existing_hook_entry_for_other_path_adds_target_entry(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        settings_path = self.user_home / ".claude" / "settings.json"
+        existing_entry = {
+            "matcher": "^Custom$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "python3 '/opt/custom/paseo-lead-read-budget.py' --custom",
+                }
+            ],
+        }
+        self.write_json(
+            settings_path,
+            {"hooks": {"PreToolUse": [existing_entry]}},
+        )
+        claude_hook = self.user_home / ".claude" / "hooks" / "paseo-lead-read-budget.py"
+        proc = self.run_install("apply", "--hooks", "claude")
+        settings = self.read_json(settings_path)
+        pre = settings["hooks"]["PreToolUse"]
+        self.assertEqual(len(pre), 2)
+        self.assertEqual(pre[0], existing_entry)
+        self.assertEqual(pre[1]["matcher"], CLAUDE_MATCHER)
+        expected_command = (
+            "if [ -n \"$PASEO_AGENT_ID\" ]; then python3 '%s'; fi" % claude_hook
+        )
+        self.assertEqual(
+            pre[1]["hooks"],
+            [{"type": "command", "command": expected_command}],
+        )
+        self.assertIn("add PreToolUse entry", proc.stdout)
+        self.assertIn("another path", proc.stdout)
+        self.assertTrue(claude_hook.is_file())
+        self.run_install("uninstall")
+        settings = self.read_json(settings_path)
+        self.assertEqual(settings["hooks"]["PreToolUse"], [existing_entry])
+        self.assertFalse(claude_hook.exists())
+
+    def test_existing_hook_entry_at_target_path_is_reused(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        settings_path = self.user_home / ".claude" / "settings.json"
+        claude_hook = self.user_home / ".claude" / "hooks" / "paseo-lead-read-budget.py"
+        existing_entry = {
+            "matcher": "^Custom$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "python3 '%s' --custom" % claude_hook,
+                }
+            ],
+        }
+        self.write_json(
+            settings_path,
+            {"hooks": {"PreToolUse": [existing_entry]}},
+        )
+        self.run_install("apply", "--hooks", "claude")
+        settings = self.read_json(settings_path)
+        self.assertEqual(settings["hooks"]["PreToolUse"], [existing_entry])
+        self.assertTrue(claude_hook.is_file())
+        self.run_install("uninstall")
+        settings = self.read_json(settings_path)
+        self.assertEqual(settings["hooks"]["PreToolUse"], [existing_entry])
+        self.assertFalse(claude_hook.exists())
+
+    def test_claude_settings_created_when_missing(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        settings_path = self.user_home / ".claude" / "settings.json"
+        self.assertFalse(settings_path.exists())
+        self.run_install("apply", "--hooks", "claude")
+        settings = self.read_json(settings_path)
+        self.assertEqual(len(settings["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(settings["hooks"]["PreToolUse"][0]["matcher"], CLAUDE_MATCHER)
+
+
+class SecretOutputTests(InstallerTestBase):
+    def test_config_values_and_old_prompt_never_reach_stdout(self):
+        secrets = [
+            "sk-test-SECRET-API-KEY-0001",
+            "OLD-PROMPT-SECRET-TEXT-0002",
+            "OLD-NOTES-SECRET-TEXT-0003",
+            "OLD-SYSTEM-PROMPT-SECRET-0004",
+        ]
+        self.write_json(
+            self.config_path,
+            {
+                "apiKey": secrets[0],
+                "daemon": {
+                    "appendSystemPrompt": "prefix " + secrets[1] + "\n",
+                    "agentProfiles": [
+                        {
+                            "id": "peer",
+                            "name": "Peer",
+                            "provider": "p",
+                            "model": "m",
+                            "notes": secrets[2],
+                            "systemPrompt": secrets[3],
+                        }
+                    ],
+                },
+            },
+        )
+        outputs = []
+        for command, extra in (
+            ("plan", ["--replace-prompt", "--drop-profile-prompts"]),
+            ("apply", ["--replace-prompt", "--drop-profile-prompts"]),
+            ("verify", []),
+            ("plan", []),
+            ("apply", []),
+            ("uninstall", []),
+        ):
+            proc = self.run_install(command, *extra)
+            outputs.append(proc.stdout + proc.stderr)
+        joined = "\n".join(outputs)
+        for secret in secrets:
+            self.assertNotIn(secret, joined)
+
+
+class DefectFixTests(InstallerTestBase):
+    def test_profile_match_prefers_all_ids_over_name(self):
+        original_profile = {
+            "id": "reviewer",
+            "name": "Peer",
+            "provider": "old-provider",
+            "model": "old-model",
+            "notes": "original reviewer notes",
+            "systemPrompt": "original reviewer prompt",
+        }
+        self.write_json(
+            self.config_path,
+            {"daemon": {"agentProfiles": [original_profile]}},
+        )
+        models = self.write_models(
+            {"default": {"provider": "default-p", "model": "default-m"}}
+        )
+        self.run_install("apply", "--models", str(models), "--drop-profile-prompts")
+        config = self.read_json(self.config_path)
+        profiles = {p["id"]: p for p in config["daemon"]["agentProfiles"]}
+        self.assertEqual(profiles["reviewer"]["provider"], "old-provider")
+        self.assertEqual(profiles["reviewer"]["notes"], ROLE_BY_ID["reviewer"]["notes"])
+        self.assertNotIn("systemPrompt", profiles["reviewer"])
+        self.assertIn("peer", profiles)
+        self.assertEqual(profiles["peer"]["provider"], "default-p")
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(
+            manifest["profile_notes"]["reviewer"]["value"],
+            "original reviewer notes",
+        )
+        self.assertNotIn("peer", manifest["profile_notes"])
+        self.assertEqual(
+            manifest["profile_system_prompts"]["reviewer"]["value"],
+            "original reviewer prompt",
+        )
+        self.run_install("uninstall")
+        restored = {
+            p["id"]: p
+            for p in self.read_json(self.config_path)["daemon"]["agentProfiles"]
+        }
+        self.assertEqual(restored["reviewer"]["notes"], "original reviewer notes")
+        self.assertEqual(
+            restored["reviewer"]["systemPrompt"], "original reviewer prompt"
+        )
+        self.assertNotIn("peer", restored)
+
+    def test_uninstall_rejects_manifest_hook_file_outside_targets(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        self.run_install("apply", "--hooks", "claude")
+        manifest_path = self.home / "flow" / "install.json"
+        manifest = self.read_json(manifest_path)
+        canary = self.user_home / "canary.txt"
+        canary.write_text("keep me\n", encoding="utf-8")
+        manifest["hooks"]["files"].append({"path": str(canary), "hook": "claude"})
+        self.write_json(manifest_path, manifest)
+        before = self.snapshot()
+        proc = self.run_install("uninstall", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("manifest", proc.stderr)
+        self.assertIn("hook", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(canary.exists())
+
+    def test_uninstall_rejects_incomplete_or_bad_manifest_without_changes(self):
+        self.write_json(self.config_path, {"daemon": {"appendSystemPrompt": "FOREIGN"}})
+        self.run_install("apply")
+        manifest_path = self.home / "flow" / "install.json"
+        full = self.read_json(manifest_path)
+        for key in list(full.keys()):
+            if key == "version":
+                continue
+            broken = {k: v for k, v in full.items() if k != key}
+            self.write_json(manifest_path, broken)
+            before = self.snapshot()
+            proc = self.run_install("uninstall", check=False)
+            self.assertEqual(
+                proc.returncode,
+                1,
+                msg="missing %s: %s" % (key, proc.stdout + proc.stderr),
+            )
+            self.assertIn("manifest", proc.stderr)
+            self.assertIn(key, proc.stderr)
+            self.assertEqual(self.snapshot(), before)
+        broken = dict(full)
+        broken["installed_separator"] = "yes"
+        self.write_json(manifest_path, broken)
+        before = self.snapshot()
+        proc = self.run_install("uninstall", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("installed_separator", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.write_json(manifest_path, {"version": 1})
+        before = self.snapshot()
+        proc = self.run_install("uninstall", check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("manifest", proc.stderr)
+        self.assertIn("context_cap", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue((self.home / "flow" / "lead.md").is_file())
+        self.assertIn(BEGIN, self.installed_prompt())
+
+    def test_unused_install_state_keys_removed(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("install_module", str(INSTALL))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        merged = module.merge_profiles([], [], {}, False, {}, {}, [])
+        self.assertNotIn("changes", merged)
+        self.write_json(self.config_path, {"daemon": {}})
+        args = module.build_parser().parse_args(
+            [
+                "apply",
+                "--home",
+                str(self.home),
+                "--user-home",
+                str(self.user_home),
+                "--backup-dir",
+                str(self.backups),
+                "--no-reload",
+            ]
+        )
+        state = module.compute_apply(args, module.resolve_paths(args))
+        self.assertNotIn("rendered_core", state)
+        self.assertNotIn("profiles_changed", state)
+
+    def test_apply_removes_obsolete_flow_file_from_earlier_install(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        self.run_install("apply")
+        flow_dir = self.home / "flow"
+        manifest_path = flow_dir / "install.json"
+        legacy_name = "ctx" + ".py"
+        legacy_file = flow_dir / legacy_name
+        legacy_file.write_text("# old script\n", encoding="utf-8")
+        manifest = self.read_json(manifest_path)
+        manifest["flow_files"].append(str(legacy_file))
+        self.write_json(manifest_path, manifest)
+        proc = self.run_install("apply")
+        self.assertFalse(legacy_file.exists())
+        self.assertIn("removed flow file", proc.stdout)
+        self.assertNotIn(legacy_name, self.read_json(manifest_path)["flow_files"])
+        self.run_install("uninstall")
+        self.assertFalse(legacy_file.exists())
+
+    def test_replace_prompt_reports_newer_dropped_text_backup(self):
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": "OLD OUTSIDE"}},
+        )
+        self.run_install("apply", "--replace-prompt")
+        config = self.read_json(self.config_path)
+        block = config["daemon"]["appendSystemPrompt"]
+        config["daemon"]["appendSystemPrompt"] = "NEW OUTSIDE\n" + block
+        self.write_json(self.config_path, config)
+        proc = self.run_install("apply", "--replace-prompt")
+        self.assertIn("only in the backup", proc.stdout)
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(
+            manifest["previous_prompt_outside"],
+            {"before": "OLD OUTSIDE", "after": ""},
+        )
+        backup_root = Path(manifest["backup"])
+        backed_config = backup_root / str(self.config_path).lstrip("/")
+        self.assertIn("NEW OUTSIDE", backed_config.read_text(encoding="utf-8"))
+        self.run_install("uninstall")
+        restored = self.read_json(self.config_path)["daemon"]["appendSystemPrompt"]
+        self.assertEqual(restored, "OLD OUTSIDE")
+
+
+class ManifestDefaultsTests(InstallerTestBase):
+    def test_home_only_verify_apply_and_uninstall_use_manifest_options(self):
+        original_prompt = "ORIGINAL MIXED PROMPT\nROLE: lead; STYLE: short"
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": original_prompt}},
+        )
+        self.run_install(
+            "apply",
+            "--context-cap",
+            "54321",
+            "--hooks",
+            "claude,opencode,pi",
+        )
+        manifest_path = self.home / "flow" / "install.json"
+        manifest = self.read_json(manifest_path)
+        self.assertEqual(manifest["context_cap"], 54321)
+        self.assertEqual(manifest["backup_dir"], str(self.backups))
+        self.assertEqual(manifest["user_home"], str(self.user_home))
+        self.assertEqual(manifest["selected_hooks"], ["claude", "opencode", "pi"])
+
+        verify = self.run_install_home_only("verify")
+        self.assertIn("prompt block: ok", verify.stdout)
+
+        override = self.run_install_home_only(
+            "verify", "--context-cap", "99999", check=False
+        )
+        self.assertEqual(override.returncode, 1)
+        self.assertIn("prompt block: mismatch", override.stdout)
+
+        snapshot = self.snapshot()
+        second = self.run_install_home_only("apply")
+        self.assertIn("no changes", second.stdout)
+        self.assertEqual(self.snapshot(), snapshot)
+
+        opencode_hook = (
+            self.user_home
+            / ".config"
+            / "opencode"
+            / "plugins"
+            / "paseo-questions-up.js"
+        )
+        opencode_hook.unlink()
+        missing_hook = self.run_install_home_only("verify", check=False)
+        self.assertEqual(missing_hook.returncode, 1)
+        self.assertIn("hook file", missing_hook.stdout)
+        self.assertIn("missing", missing_hook.stdout)
+        selected = self.run_install_home_only("verify", "--hooks", "claude,pi")
+        self.assertIn("prompt block: ok", selected.stdout)
+
+        self.run_install_home_only("apply", "--context-cap", "60000")
+        self.assertTrue(opencode_hook.is_file())
+        self.assertIn("60000", self.block_inner(self.installed_prompt()))
+        manifest = self.read_json(manifest_path)
+        self.assertEqual(manifest["context_cap"], 60000)
+        self.assertEqual(manifest["backup_dir"], str(self.backups))
+        self.assertEqual(manifest["user_home"], str(self.user_home))
+        self.assertEqual(manifest["selected_hooks"], ["claude", "opencode", "pi"])
+        verify = self.run_install_home_only("verify")
+        self.assertIn("prompt block: ok", verify.stdout)
+
+        uninstall = self.run_install_home_only("uninstall")
+        self.assertIn("status: uninstalled", uninstall.stdout)
+        self.assertEqual(
+            self.read_json(self.config_path),
+            {"daemon": {"appendSystemPrompt": original_prompt}},
+        )
+        self.assertFalse(
+            (
+                self.user_home / ".claude" / "hooks" / "paseo-lead-read-budget.py"
+            ).exists()
+        )
+        self.assertFalse(opencode_hook.exists())
+        self.assertFalse(
+            (
+                self.user_home
+                / ".pi"
+                / "agent"
+                / "extensions"
+                / "paseo-questions-up.ts"
+            ).exists()
+        )
+
+    def test_legacy_v1_manifest_uses_todays_defaults(self):
+        legacy_home = self.root / "legacy-user"
+        legacy_home.mkdir()
+        env = os.environ.copy()
+        env["HOME"] = str(legacy_home)
+        env.pop("PASEO_HOME", None)
+        original_prompt = "LEGACY ORIGINAL"
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": original_prompt}},
+        )
+        self.run_install_home_only("apply", env=env)
+
+        manifest_path = self.home / "flow" / "install.json"
+        manifest = self.read_json(manifest_path)
+        default_backups = (
+            legacy_home / ".local" / "share" / "agent-safety-backups"
+        ).resolve()
+        self.assertEqual(manifest["backup_dir"], str(default_backups))
+        self.assertEqual(manifest["user_home"], str(legacy_home.resolve()))
+        self.assertEqual(manifest["selected_hooks"], [])
+
+        legacy = {
+            key: value
+            for key, value in manifest.items()
+            if key
+            not in ("backup_dir", "user_home", "selected_hooks", "installed_outside")
+        }
+        legacy["version"] = 1
+        self.write_json(manifest_path, legacy)
+
+        verify = self.run_install_home_only("verify", env=env)
+        self.assertIn("prompt block: ok", verify.stdout)
+
+        reapplied = self.run_install_home_only("apply", env=env)
+        self.assertIn("status: applied", reapplied.stdout)
+        migrated = self.read_json(manifest_path)
+        self.assertEqual(migrated["version"], 2)
+        self.assertEqual(migrated["backup_dir"], str(default_backups))
+        self.assertEqual(migrated["user_home"], str(legacy_home.resolve()))
+        self.assertEqual(migrated["selected_hooks"], [])
+        verify = self.run_install_home_only("verify", env=env)
+        self.assertIn("prompt block: ok", verify.stdout)
+
+        uninstall = self.run_install_home_only("uninstall", env=env)
+        self.assertIn("status: uninstalled", uninstall.stdout)
+        self.assertEqual(
+            self.read_json(self.config_path),
+            {"daemon": {"appendSystemPrompt": original_prompt}},
+        )
+
+
+class UserHomeTests(InstallerTestBase):
+    def test_bad_user_home_is_refused_before_any_write(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        missing = self.root / "no-such-home"
+        cases = (("relative-home", "absolute"), (str(missing), "not a directory"))
+        for value, message in cases:
+            for command in ("plan", "apply", "verify"):
+                with self.subTest(value=value, command=command):
+                    before = self.snapshot()
+                    proc = self.run_install_home_only(
+                        command,
+                        "--user-home",
+                        value,
+                        "--backup-dir",
+                        str(self.backups),
+                        "--hooks",
+                        "claude",
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn(message, proc.stderr)
+                    self.assertEqual(self.snapshot(), before)
+                    self.assertFalse((self.home / "flow").exists())
+                    self.assertFalse(missing.exists())
+
+    def test_uninstall_works_after_the_user_home_was_deleted(self):
+        original = {"daemon": {"appendSystemPrompt": "OLD"}}
+        self.write_json(self.config_path, original)
+        self.run_install("apply", "--replace-prompt")
+        self.user_home.rmdir()
+        self.run_install_home_only("uninstall")
+        self.assertEqual(self.read_json(self.config_path), original)
+
+
+class KeepTextTests(InstallerTestBase):
+    def test_keep_text_plan_apply_second_apply_and_uninstall(self):
+        original_prompt = "ROLES: lead launches agents.\nSTYLE: short answers."
+        self.write_json(
+            self.config_path,
+            {
+                "daemon": {"appendSystemPrompt": original_prompt},
+                "theme": "dark",
+            },
+        )
+        keep_file = self.root / "keep.txt"
+        kept = "STYLE: short answers.\nLANGUAGE: English"
+        keep_file.write_text(kept + "\n\n", encoding="utf-8")
+
+        before = self.snapshot()
+        plan = self.run_install("plan", "--keep-text", str(keep_file))
+        self.assertIn("status: changes pending", plan.stdout)
+        self.assertEqual(self.snapshot(), before)
+        for secret in (kept, "LANGUAGE: English", original_prompt, "ROLES: lead"):
+            self.assertNotIn(secret, plan.stdout + plan.stderr)
+
+        applied = self.run_install("apply", "--keep-text", str(keep_file))
+        prompt = self.installed_prompt()
+        self.assertTrue(prompt.startswith(kept + "\n" + BEGIN + "\n"))
+        self.assertTrue(prompt.endswith(END))
+        self.assertNotIn("ROLES: lead", prompt)
+        self.assertNotIn("{{", prompt)
+        for secret in (kept, "LANGUAGE: English", original_prompt, "ROLES: lead"):
+            self.assertNotIn(secret, applied.stdout + applied.stderr)
+
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(
+            manifest["previous_prompt_outside"],
+            {"before": original_prompt, "after": ""},
+        )
+
+        snapshot = self.snapshot()
+        second = self.run_install("apply")
+        self.assertIn("no changes", second.stdout)
+        self.assertEqual(self.snapshot(), snapshot)
+        self.assertEqual(self.installed_prompt(), prompt)
+        plan_again = self.run_install("plan")
+        self.assertIn("status: no changes", plan_again.stdout)
+        verify = self.run_install_home_only("verify")
+        self.assertIn("prompt block: ok", verify.stdout)
+
+        uninstall = self.run_install_home_only("uninstall")
+        self.assertIn("status: uninstalled", uninstall.stdout)
+        self.assertEqual(
+            self.read_json(self.config_path),
+            {
+                "daemon": {"appendSystemPrompt": original_prompt},
+                "theme": "dark",
+            },
+        )
+
+    def test_keep_text_after_initial_apply_restores_original_mixed_prompt(self):
+        original_prompt = "ROLE: lead\nSTYLE: short"
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": original_prompt}},
+        )
+        self.run_install("apply")
+        keep_file = self.root / "keep.txt"
+        keep_file.write_text("STYLE: short\n", encoding="utf-8")
+        self.run_install("apply", "--keep-text", str(keep_file))
+        prompt = self.installed_prompt()
+        self.assertTrue(prompt.startswith("STYLE: short\n" + BEGIN + "\n"))
+        self.assertNotIn("ROLE: lead", prompt)
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertEqual(
+            manifest["previous_prompt_outside"],
+            {"before": original_prompt, "after": ""},
+        )
+        verify = self.run_install_home_only("verify")
+        self.assertIn("prompt block: ok", verify.stdout)
+        self.run_install_home_only("uninstall")
+        self.assertEqual(self.installed_prompt(), original_prompt)
+
+    def test_keep_text_on_empty_prompt_repeated_restores_empty_prompt(self):
+        self.write_json(self.config_path, {"daemon": {}})
+        keep_file = self.root / "keep.txt"
+        keep_file.write_text("STYLE ONLY\n", encoding="utf-8")
+        self.run_install("apply", "--keep-text", str(keep_file))
+        self.assertIn("STYLE ONLY", self.installed_prompt())
+        self.run_install("apply", "--keep-text", str(keep_file))
+        manifest = self.read_json(self.home / "flow" / "install.json")
+        self.assertIsNone(manifest["previous_prompt_outside"])
+        self.run_install_home_only("uninstall")
+        self.assertEqual(self.read_json(self.config_path), {"daemon": {}})
+
+    def test_keep_text_rejects_bad_input_before_writes(self):
+        self.write_json(
+            self.config_path,
+            {"daemon": {"appendSystemPrompt": "OLD MIXED"}},
+        )
+        missing = self.root / "missing-keep.txt"
+        before = self.snapshot()
+        proc = self.run_install("apply", "--keep-text", str(missing), check=False)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not found", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.home / "flow").exists())
+        self.assertFalse(self.backups.exists())
+
+        cases = [
+            "STYLE\n" + BEGIN + "\nSECRET-KEEP-TEXT\n",
+            "STYLE\n" + END + "\n",
+        ]
+        for index, content in enumerate(cases):
+            bad_file = self.root / ("bad-keep-%d.txt" % index)
+            bad_file.write_text(content, encoding="utf-8")
+            for command in ("plan", "apply"):
+                before = self.snapshot()
+                proc = self.run_install(
+                    command, "--keep-text", str(bad_file), check=False
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("marker", proc.stderr)
+                self.assertNotIn("SECRET-KEEP-TEXT", proc.stdout + proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse((self.home / "flow").exists())
+                self.assertFalse(self.backups.exists())
+
+        valid = self.root / "valid-keep.txt"
+        valid.write_text("STYLE\n", encoding="utf-8")
+        before = self.snapshot()
+        proc = self.run_install(
+            "apply",
+            "--replace-prompt",
+            "--keep-text",
+            str(valid),
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("--keep-text", proc.stderr)
+        self.assertIn("--replace-prompt", proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse((self.home / "flow").exists())
+        self.assertFalse(self.backups.exists())
+
+    def test_changed_keep_file_still_restores_the_first_prompt(self):
+        original_prompt = "ROLE: lead\nSTYLE: short"
+        original = {"daemon": {"appendSystemPrompt": original_prompt}}
+        self.write_json(self.config_path, original)
+        keep_file = self.root / "keep.txt"
+        keep_file.write_text("STYLE: short\n", encoding="utf-8")
+        self.run_install("apply", "--keep-text", str(keep_file))
+        keep_file.write_text("STYLE: long\n", encoding="utf-8")
+        self.run_install("apply", "--keep-text", str(keep_file))
+        prompt = self.installed_prompt()
+        self.assertTrue(prompt.startswith("STYLE: long\n" + BEGIN + "\n"))
+        self.assertNotIn("STYLE: short", prompt)
+        self.run_install_home_only("verify")
+        self.run_install_home_only("uninstall")
+        self.assertEqual(self.read_json(self.config_path), original)
+
+    def test_replace_prompt_after_keep_text_restores_the_first_prompt(self):
+        original_prompt = "ROLE: lead\nSTYLE: short"
+        original = {"daemon": {"appendSystemPrompt": original_prompt}}
+        self.write_json(self.config_path, original)
+        keep_file = self.root / "keep.txt"
+        keep_file.write_text("STYLE: short\n", encoding="utf-8")
+        self.run_install("apply", "--keep-text", str(keep_file))
+        self.run_install("apply", "--replace-prompt")
+        prompt = self.installed_prompt()
+        self.assertTrue(prompt.startswith(BEGIN))
+        self.assertNotIn("STYLE: short", prompt)
+        self.run_install_home_only("verify")
+        self.run_install_home_only("uninstall")
+        self.assertEqual(self.read_json(self.config_path), original)
+
+    def test_help_describes_keep_text_and_manifest_options(self):
+        proc = subprocess.run(
+            [sys.executable, str(INSTALL), "--help"],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("--keep-text", proc.stdout)
+        self.assertIn("--replace-prompt", proc.stdout)
+        self.assertIn("manifest", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

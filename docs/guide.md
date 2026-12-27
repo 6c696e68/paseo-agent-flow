@@ -1,0 +1,113 @@
+# Guide
+
+English | [Tiếng Việt](guide.vi.md)
+
+The prompts in [`flow/`](../flow) are the rules themselves. This page explains them and shows how to tune them.
+
+## What each agent loads
+
+| Agent | Loads | About |
+|---|---|---|
+| Any child | `core.md` | 1,700 tokens |
+| Lead on a small job | `core.md` | 1,700 tokens |
+| Lead with a team | `core.md` and `lead.md` | 3,000 tokens |
+| Lead in a rare case | plus one playbook | 170 to 430 tokens each |
+
+An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.
+
+## Packets
+
+The Lead sends a packet and gets one back. Same keys both ways, empty ones left out.
+
+```text
+role: peer
+accept: an expired coupon is refused with a clear message. `npm test -- coupon`
+goal: refuse expired coupons at checkout
+out: expired and expiring-today cases are tested
+files: src/coupon/validate.ts | the check; test/coupon.test.ts | the tests
+design: compare in the shop's time zone; reuse isPast() from src/time.ts
+refs: src/time.ts:12-30 | isPast()
+constraints: do not change the price calculation
+review: full
+```
+
+```text
+status: done
+changed: src/coupon/validate.ts; test/coupon.test.ts
+check: `npm test -- coupon` -> 14 passed
+unknowns: the API returns the end date without a time zone; read as shop time
+```
+
+| Status | Meaning |
+|---|---|
+| done | accept passed, own diff read |
+| defect | from a reviewer: a written rule is broken, or there is a real bug |
+| question | something only the Lead or the user can settle, with options and a default |
+| handoff | the context is full; a new agent continues |
+| blocked | cannot go on, with the error |
+
+## Review levels
+
+| Level | Used for | Checked by |
+|---|---|---|
+| skip | docs, copy, mechanical changes, or when accept alone proves the change | the Lead's own accept run |
+| full | logic | Reviewer |
+| strict | money, login, data, migrations, deploy, signing, protected paths | Peer-strong builds, Reviewer-strict judges |
+| +ui | anything visible on a screen | Reviewer-ui opens the running app |
+
+A reviewer may only block on a rule that was written down, or on a real bug. That keeps fix rounds short. After three rounds the Lead asks you.
+
+## The context rule
+
+Each request sends the whole conversation again. Cached text is cheap, but it is paid for on every request. That makes old context the largest cost.
+
+When should a fresh agent replace a long one? It pays once for reading the relevant files again. After that, every request is cheaper. The table shows after how many further requests the fresh agent has paid off:
+
+| Old context | 10k tokens to re-read | 20k | 30k |
+|---|---|---|---|
+| 80k | 5 | 10 | 20 |
+| 120k | 3 | 5 | 7 |
+| 150k | 2 | 3 | 5 |
+| 200k | 1 | 2 | 3 |
+
+So the flow does this:
+
+- A new ticket gets a new builder. A builder is resumed only to fix defects or to get an answer.
+- Before a resume the Lead asks Paseo for the size of that agent's context (`get_agent_status`). Above the limit it starts a fresh agent with a handoff.
+- The Lead writes down its state and compacts between tickets.
+
+## Playbooks
+
+| File | Read when |
+|---|---|
+| [recovery.md](../flow/playbooks/recovery.md) | an agent crashed or was closed |
+| [worktree.md](../flow/playbooks/worktree.md) | builders work in parallel, or you want a branch |
+| [unattended.md](../flow/playbooks/unattended.md) | you say that nobody will be watching |
+| [research.md](../flow/playbooks/research.md) | facts from outside the repo are needed |
+| [feature-map.md](../flow/playbooks/feature-map.md) | a repo has an index of its features |
+
+To start an unattended run, say so: "Work on this overnight." The Lead first posts what it will do, what it will not do without you, and when it stops. In the morning you get one report with the open questions numbered.
+
+## Tuning
+
+| You want | Change |
+|---|---|
+| Longer or shorter sessions | `--context-cap` when installing. Below 100,000 handoffs can cost more than they save |
+| The Lead to do more alone | The SOLO line in `core.md` |
+| More areas treated as risky | The RISK line in `core.md`, or name protected paths in your project's rule file |
+| Other models | Edit the profile in Paseo. The flow reads profiles each time |
+| Rules for one project | That project's `AGENTS.md`. It overrides this flow |
+
+Change the files in the repo, then run `python3 install.py apply` again.
+
+## Questions
+
+**Do I have to use all ten profiles?** No. Lead, Peer and Reviewer are enough to start. Without a role, the Lead does that part itself or says what is missing.
+
+**Can I make the Lead work alone?** Yes. Say so in the request. Your word outranks every rule.
+
+**Does it work without the hooks?** Yes. The hooks refuse a few forbidden actions for models that forget the rules.
+
+**Why does the Lead not write code on a team job?** Its context is the longest and usually the most expensive. A builder with a small, fresh context does the same work for less.
+
+**Can it push or deploy?** Only if you say so in that task.

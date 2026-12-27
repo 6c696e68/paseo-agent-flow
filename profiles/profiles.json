@@ -1,0 +1,12 @@
+[
+  {"id": "lead", "name": "Lead", "icon": "brain", "color": "red", "tier": "strong", "notes": "The user starts tasks here. Never launched by an agent."},
+  {"id": "scout", "name": "Scout", "icon": "search", "color": "blue", "tier": "cheap", "notes": "Where-is, map or inventory over a tree too large to read. Read-only. Fallback for Scout-analyze."},
+  {"id": "scout-analyze", "name": "Scout-analyze", "icon": "search", "color": "blue", "tier": "cheap", "notes": "Cause, behaviour or audit of an area over 30 files or 120 KB. Read-only, one directory each. Fallback for Scout."},
+  {"id": "peer", "name": "Peer", "icon": "hammer", "color": "orange", "tier": "cheap", "notes": "Builds one ticket with review skip, full or ui."},
+  {"id": "peer-strong", "name": "Peer-strong", "icon": "hammer", "color": "red", "tier": "strong", "notes": "Builds a review strict ticket, or takes over after a second defect. Give it a stronger model than Peer, best from another provider."},
+  {"id": "reviewer", "name": "Reviewer", "icon": "flask", "color": "green", "tier": "cheap", "notes": "Judges the diff of a review full ticket. Edits nothing."},
+  {"id": "reviewer-strict", "name": "Reviewer-strict", "icon": "flask", "color": "red", "tier": "strong", "notes": "Judges a review strict ticket. Give it a different model than Peer-strong."},
+  {"id": "reviewer-ui", "name": "Reviewer-ui", "icon": "flask", "color": "orange", "tier": "cheap", "notes": "Checks the running screen of a +ui ticket with browser tools or a browser CLI. Edits nothing."},
+  {"id": "researcher", "name": "Researcher", "icon": "book", "color": "blue", "tier": "cheap", "notes": "Web research wider than 2 pages. Needs a provider with web search. Read-only."},
+  {"id": "secretary", "name": "Secretary", "icon": "book", "color": "green", "tier": "cheap", "notes": "Docs, rule files and the feature map. No code."}
+]
