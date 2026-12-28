@@ -78,7 +78,9 @@ Vì vậy quy trình làm như sau:
 
 **Sao không nén (compact) builder?** Ticket, code và phần thay đổi đều nằm trên đĩa, nên agent mới đọc được bản gốc chứ không phải bản tóm tắt. Nén cũng là cách tốn hơn: trong 58 lần nén trên OpenCode và 9 lần trên pi, toàn bộ ngữ cảnh bị đọc lại mà không dùng được cache. Với 120.000 token, chi phí đó ngang khoảng 12 lượt gọi của một agent mới (ước tính từ nhật ký của chúng tôi).
 
-Có một ngoại lệ. Builder đang làm dở ticket có thể biết những điều chưa được ghi ở đâu, ví dụ nó đã loại trừ những nguyên nhân nào của một lỗi. Khi đó Lead được nén nó, một lần. Lead chỉ gửi `/compact`, đợi thông báo xong, rồi mới gửi bước tiếp theo. Nếu gửi cả hai tin cùng lúc, tin thứ hai sẽ bị mất. Cách này không dùng được cho agent chạy trên pi, vì nén xong nó không gửi thông báo. Chúng tôi đã thử với Paseo 0.22.4 trên OpenCode và pi, chưa thử với công cụ khác.
+Có một ngoại lệ. Builder đang làm dở ticket có thể biết những điều chưa được ghi ở đâu, ví dụ nó đã loại trừ những nguyên nhân nào của một lỗi. Khi đó Lead được nén nó, một lần. Lead gửi `/compact` và bước tiếp theo thành hai tin, tin này ngay sau tin kia. Agent nén xong rồi làm tiếp.
+
+Cả hai tin phải gửi theo kiểu mặc định. Với `activeTurnBehavior: "queue"`, Paseo gộp các tin do agent gửi thành một, và bước tiếp theo bị nuốt vào lệnh `/compact`. Cũng đừng gửi riêng `/compact` rồi đợi: pi không báo xong cho lệnh này, nên Lead sẽ đợi mãi. Chúng tôi đã thử với Paseo 0.22.4 trên Claude Code, Codex, OpenCode và pi. Claude Code báo hai lần: lần đầu lặp lại gói tin cũ, lần sau mới là câu trả lời thật.
 
 ## Các playbook
 

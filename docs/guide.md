@@ -78,7 +78,9 @@ So the flow does this:
 
 **Why not compact the builder instead?** Its ticket, the code and the diff are on disk, so a fresh agent reads the originals and not a summary. Compacting is also the more expensive way: in 58 compactions on OpenCode and 9 on pi, the whole context was read again without any cache. At 120,000 tokens that costs about as much as 12 requests of a fresh agent (an estimate from our log).
 
-There is one exception. A builder in the middle of a ticket may know things that are written nowhere, for example which causes of a bug it has ruled out. The Lead may then compact it, once. It sends `/compact` alone, waits for the finish notice, and then sends the next step. If both messages are sent together, the second one is lost. This does not work for agents on pi, because they send no notice after compacting. We tested this with Paseo 0.22.4 on OpenCode and pi, not with other tools.
+There is one exception. A builder in the middle of a ticket may know things that are written nowhere, for example which causes of a bug it has ruled out. The Lead may then compact it, once. It sends `/compact` and the next step as two messages, one right after the other. The agent compacts first and then goes on.
+
+Both messages must use the default way of sending. With `activeTurnBehavior: "queue"` Paseo joins messages from an agent into one, and the next step disappears into the `/compact` command. Do not send `/compact` alone and wait either: pi gives no finish notice for it, so the Lead would wait forever. We tested this with Paseo 0.22.4 on Claude Code, Codex, OpenCode and pi. Claude Code reports twice: first with the old packet, then with the real answer.
 
 ## Playbooks
 
