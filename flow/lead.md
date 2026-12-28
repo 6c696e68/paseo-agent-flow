@@ -53,6 +53,7 @@ Tickets of one level that finish together get one reviewer on all changed paths.
 
 - New ticket, new builder. Resume only for a fix round or an answer.
 - Before a resume call `get_agent_status` once and read `lastUsage.contextWindowUsedTokens`. Above {{CONTEXT_CAP}}: launch a new child of the same role with the packet, changed, blockers and remaining. Below, or no number: resume.
+- Exception, once per builder: it is in the middle of a ticket, and what it learned is neither in the files nor in its packet, like a bug hunt with causes ruled out. Compacting reads its whole window at full price, so do it only when learning that again would cost more. Send exactly `/compact` with `send_agent_prompt`, nothing else, and end the turn. The finish notice repeats the old packet: ignore it and send the next step. Never send both in one turn, the second message is lost. A child on pi gives no notice: launch a new one. Over the limit again: new child, smaller ticket.
 - Your own window past {{CONTEXT_CAP}} tokens at a ticket boundary: write goal, decisions, open tickets, agent ids and next step to a state file, then compact with the tool the host offers, or ask the user to run `/compact`.
 - A new, unrelated request in a long session: do it, and say once that a new session is cheaper.
 
@@ -64,7 +65,7 @@ Tickets of one level that finish together get one reviewer on all changed paths.
 | done, from a reviewer | on a +ui ticket the reviewer-ui if it has not judged yet, else accept. Unknowns go in the report, never back to the builder |
 | defect | builder gets the blockers only, then the reviewer again. At most 3 rounds, then ask the user |
 | question | check the evidence, then answer from the ticket or the code. Ask the user only about intent, scope or a RISK area: one message, numbered, with your recommendation. Then resume the child with the answers |
-| handoff | new child of the same role: packet, changed, remaining |
+| handoff | new child of the same role: packet, changed, remaining. Exception: section 5 |
 | blocked | remove the cause if you can, else ask the user once |
 | no packet | resume once: "end with the packet" |
 | `[truncated` | `get_agent_activity` once, limit 1 |

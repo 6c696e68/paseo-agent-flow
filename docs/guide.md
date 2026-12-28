@@ -10,7 +10,7 @@ The prompts in [`flow/`](../flow) are the rules themselves. This page explains t
 |---|---|---|
 | Any child | `core.md` | 1,700 tokens |
 | Lead on a small job | `core.md` | 1,700 tokens |
-| Lead with a team | `core.md` and `lead.md` | 3,000 tokens |
+| Lead with a team | `core.md` and `lead.md` | 3,300 tokens |
 | Lead in a rare case | plus one playbook | 170 to 430 tokens each |
 
 An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.
@@ -75,6 +75,10 @@ So the flow does this:
 - A new ticket gets a new builder. A builder is resumed only to fix defects or to get an answer.
 - Before a resume the Lead asks Paseo for the size of that agent's context (`get_agent_status`). Above the limit it starts a fresh agent with a handoff.
 - The Lead writes down its state and compacts between tickets.
+
+**Why not compact the builder instead?** Its ticket, the code and the diff are on disk, so a fresh agent reads the originals and not a summary. Compacting is also the more expensive way: in 58 compactions on OpenCode and 9 on pi, the whole context was read again without any cache. At 120,000 tokens that costs about as much as 12 requests of a fresh agent (an estimate from our log).
+
+There is one exception. A builder in the middle of a ticket may know things that are written nowhere, for example which causes of a bug it has ruled out. The Lead may then compact it, once. It sends `/compact` alone, waits for the finish notice, and then sends the next step. If both messages are sent together, the second one is lost. This does not work for agents on pi, because they send no notice after compacting. We tested this with Paseo 0.22.4 on OpenCode and pi, not with other tools.
 
 ## Playbooks
 

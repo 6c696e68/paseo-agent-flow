@@ -10,7 +10,7 @@ Các prompt trong [`flow/`](../flow) chính là bộ luật. Trang này giải t
 |---|---|---|
 | Mọi agent con | `core.md` | 1.700 token |
 | Lead khi làm việc nhỏ | `core.md` | 1.700 token |
-| Lead khi có đội | `core.md` và `lead.md` | 3.000 token |
+| Lead khi có đội | `core.md` và `lead.md` | 3.300 token |
 | Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 430 token |
 
 Agent biết mình là ai nhờ tin nhắn đầu tiên. Nếu tin đó bắt đầu bằng `role:` hoặc `accept:` thì nó là agent con. Nếu không, nó là Lead. Cách này đúng với mọi kiểu mở phiên, kể cả khi không chọn profile.
@@ -75,6 +75,10 @@ Vì vậy quy trình làm như sau:
 - Ticket mới thì dùng builder mới. Chỉ gọi lại builder cũ để sửa lỗi hoặc trả lời câu hỏi.
 - Trước khi gọi lại, Lead hỏi Paseo xem ngữ cảnh của agent đó lớn cỡ nào (`get_agent_status`). Nếu vượt giới hạn thì mở agent mới kèm phần bàn giao.
 - Giữa hai ticket, Lead ghi lại trạng thái rồi nén ngữ cảnh của mình.
+
+**Sao không nén (compact) builder?** Ticket, code và phần thay đổi đều nằm trên đĩa, nên agent mới đọc được bản gốc chứ không phải bản tóm tắt. Nén cũng là cách tốn hơn: trong 58 lần nén trên OpenCode và 9 lần trên pi, toàn bộ ngữ cảnh bị đọc lại mà không dùng được cache. Với 120.000 token, chi phí đó ngang khoảng 12 lượt gọi của một agent mới (ước tính từ nhật ký của chúng tôi).
+
+Có một ngoại lệ. Builder đang làm dở ticket có thể biết những điều chưa được ghi ở đâu, ví dụ nó đã loại trừ những nguyên nhân nào của một lỗi. Khi đó Lead được nén nó, một lần. Lead chỉ gửi `/compact`, đợi thông báo xong, rồi mới gửi bước tiếp theo. Nếu gửi cả hai tin cùng lúc, tin thứ hai sẽ bị mất. Cách này không dùng được cho agent chạy trên pi, vì nén xong nó không gửi thông báo. Chúng tôi đã thử với Paseo 0.22.4 trên OpenCode và pi, chưa thử với công cụ khác.
 
 ## Các playbook
 
