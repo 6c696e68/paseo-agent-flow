@@ -68,7 +68,7 @@ This is an estimate. It assumes the new session does the same work in the same n
 | Profile notes of 2,400 tokens, loaded with every profile list | 200 tokens | They repeated the role rules |
 | UI work checked only by its builder | A reviewer opens the running screen | In our test it found the planted layout bug |
 | Web research by the most expensive agent | A Researcher | Keeps web pages out of the Lead's context |
-| No rule for quota | A warning at 50%, one child at a time at 80%, no launch at 100% | All cheap roles can share one quota |
+| No rule for quota | A warning at 50%, one child at a time at 95%, no launch at 100% | All cheap roles can share one quota |
 | No unattended mode | A contract, a log, parked questions, stop conditions | Work can go on without guessing what the user wants |
 
 Roles are named in the first line of a packet (`role: peer`). We first planned to put the Lead's rules into the Lead profile. The host's records showed that top-level sessions are often started without that profile, on several providers. The Lead would have lost its rules without any error.

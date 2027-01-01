@@ -4,7 +4,7 @@ English | [Tiếng Việt](README.vi.md)
 
 A ready-made way of working for AI coding agents in [Paseo](https://paseo.sh). You talk to one agent, the Lead. It does small jobs alone, sends large ones to specialised agents, has the result checked by an agent that did not build it, and reports back.
 
-It is built to use little quota. The rules every agent carries are about 1,700 tokens. Everything else is a file that is read only when needed.
+It is built to use little quota. The rules every agent carries are about 2,500 tokens. Everything else is a file that is read only when needed.
 
 ## Install: let your AI do it
 
@@ -15,19 +15,21 @@ Read https://raw.githubusercontent.com/6c696e68/paseo-agent-flow/main/AGENTS.md
 and install this flow on this machine. Show me the plan before you change anything.
 ```
 
-The agent clones the repo, shows what will change, asks which models you want, makes a backup, installs, and checks the result. Undo is one command.
+The agent clones the repo, shows what will change, makes a backup, installs the whole flow exactly as the author runs it, and checks the result. Undo is one command.
 
 To do it by hand:
 
 ```bash
 git clone https://github.com/6c696e68/paseo-agent-flow && cd paseo-agent-flow
-python3 install.py plan                          # shows the changes, writes nothing
-python3 install.py apply --models models.json    # backs up, then installs
+python3 install.py full --dry-run     # shows the changes, writes nothing
+python3 install.py full               # backs up, then installs everything
 python3 install.py verify
-python3 install.py uninstall                     # puts everything back
+python3 install.py uninstall          # puts everything back
 ```
 
-You need Paseo (tested on 0.22.4) and Python 3.9 or newer. `models.json` is described in [AGENTS.md](AGENTS.md#3-models).
+`full` installs the prompt, the playbooks, the ten profiles with the author's models, all hooks, the tools, the global rule files, Claude Code Mode for the Lead and auto-compact at 250,000 tokens. Models and files you already have are kept; add `--replace-models` to take the author's models too. What it needs on the machine is listed in [AGENTS.md](AGENTS.md#1-look). To choose the parts and models yourself, use `apply` instead.
+
+You need Paseo (tested on 0.23.2) and Python 3.9 or newer.
 
 ## How it works
 
@@ -79,7 +81,7 @@ These numbers come from one real Paseo host: 30 days, about 1,000 sessions, abou
 
 - **Long sessions are the cost.** The largest 10% of sessions made 73% of the cost. Every request re-reads the whole conversation, so old context is paid for again and again.
 - **So the flow cuts sessions early.** A new ticket gets a new builder, and a child over 120,000 tokens is replaced instead of resumed. Replaying the log with that limit costs 26 to 32% less. That is an estimate, not a measured result.
-- **Small rules for everyone, details on demand.** The always-loaded prompt went from about 7,400 tokens to about 1,700.
+- **Small rules for everyone, details on demand.** The always-loaded prompt went from about 7,400 tokens to about 2,500. It was 1,700 at first; the rest are rules that make builders prove their work.
 - **Fewer agents.** 58% of the sessions started by the user had at most 10 requests, so the default route launches no other agent.
 
 Check your own numbers with `python3 tools/usage_report.py`, if you use the paseo-stats plugin.
@@ -92,14 +94,17 @@ Check your own numbers with `python3 tools/usage_report.py`, if you use the pase
 | [flow/core.md](flow/core.md) | The prompt every agent gets: shared rules, one block per role, the Lead's routing |
 | [flow/lead.md](flow/lead.md) | Lead playbook for the team route |
 | [flow/playbooks/](flow/playbooks) | Rare cases: recovery, worktree, unattended, research, feature map |
-| [profiles/profiles.json](profiles/profiles.json) | The ten agent profiles, without models |
+| [flow/bin/](flow/bin) | `heavy` queues test suites, builds and browsers by measured memory; `ui-check.py` checks screens; `flow-report.py` shows what one team task cost |
+| [profiles/](profiles) | The ten agent profiles, and the models the author uses for them |
+| [rules/](rules) | The global rule files and OpenCode agents that run next to the flow |
 | [hooks/](hooks) | Optional guards that enforce some rules in Claude Code, OpenCode and Pi |
 | [docs/guide.md](docs/guide.md) | Rules, packets, tuning, common questions |
 | [docs/report.md](docs/report.md) | The analysis behind the design |
-| [install.py](install.py), [tools/](tools), [tests/](tests) | Installer, usage report, tests |
+| [install.py](install.py), [full.py](full.py), [tools/](tools), [tests/](tests) | Installer, usage report, tests |
 
 ## Good to know
 
+- With `full`, agents run without asking for permission (`bypassPermissions` in Claude Code, `auto_accept` in OpenCode), because nobody watches a child session. Install it only on a machine and in projects where you accept that.
 - The prompts are in English, so that every model follows them well. Agents answer in your language.
 - Running sessions keep the prompt they started with. Start a new session after installing.
 - The installer never changes the model of a profile you already have.

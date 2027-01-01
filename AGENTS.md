@@ -9,21 +9,43 @@ Goal: this flow active in the user's Paseo host, nothing else changed, and a way
 Rules while you install:
 
 - `config.json` holds credentials. Never print it, never copy it anywhere except the backup the installer makes.
-- Never change the model of a profile that already exists.
+- Never change the model of a profile that already exists, unless the user agrees to `--replace-models`.
 - Never restart the Paseo daemon; it may be running you. `paseo reload` is enough and the installer calls it.
 - Ask the user once, with everything in one message. Then finish.
 - If you are a child agent (your first message starts with `role:`), stop and report: a top-level session has to do this.
 
 ## 1. Look
 
+The default is the whole flow, exactly as the author runs it: the command `full`.
+
 ```bash
 paseo --version && python3 --version
 paseo daemon status --json      # use "home" from the output as --home if it is not ~/.paseo
 git clone https://github.com/6c696e68/paseo-agent-flow ~/paseo-agent-flow && cd ~/paseo-agent-flow
-python3 install.py plan
+python3 install.py full --dry-run
 ```
 
-`plan` writes nothing. It lists the prompt change, each profile as kept, updated, created or `needs a model`, and the files.
+It writes nothing. It lists every change, what of the user stays as it is, and a line `missing:` for each program this machine lacks:
+
+| Needed | For |
+|---|---|
+| Claude Code, signed in, and `jq` | Lead (in Code Mode), Peer-strong, Reviewer, Reviewer-strict |
+| OpenCode, signed in to OpenCode Go | Scout, Scout-analyze, Peer, Secretary |
+| Pi, signed in to OpenCode Go | Researcher, Reviewer-ui |
+| `sqlite3` | the OpenCode and Pi hooks |
+| Python with Playwright and its Chromium | `ui-check.py` |
+
+Check that the models exist here: `paseo provider ls`, then `paseo provider models <provider> --thinking` against `profiles/models.full.json`. Install what is missing with the user's agreement. A sign-in is theirs to do. Is a provider not available to them, copy `profiles/models.full.json` to `models.json`, change only those roles by section 3, and pass `--models models.json`.
+
+Then ask once (section 4), run `python3 install.py full` with the agreed options, and go on with section 6. Sections 2 and 3 are for hosts that have a prompt, profiles or other models of their own. Only if the user wants single parts: `apply` in section 5.
+
+Tell the user before you install: the profiles of `full` run without permission prompts (`bypassPermissions`, `auto_accept`), since nobody watches a child session. Somebody who does not want that changes `modeId` in `models.json`.
+
+`full` keeps a model, rule section or file the user already has and says so. To get the same flow as the author, offer these:
+
+- `--replace-models`: also sets the models of role profiles that exist. `uninstall` puts them back.
+- `--replace-prompt`, `--drop-profile-prompts`: section 2.
+- Rule files reported as `kept`: compare them with `rules/` and propose what to merge.
 
 ## 2. An existing prompt
 
@@ -77,9 +99,9 @@ Good choices:
 
 ## 4. Ask once
 
-One message to the user: the plan in short, your recommendation on the old prompt, the models you propose, the context limit (120,000 tokens unless they want another), and whether to install hooks. Hooks are optional. They refuse a few forbidden actions in Claude Code, OpenCode and Pi ([hooks/README.md](hooks/README.md)). Recommend them for the tools the user actually uses.
+One message to the user: the plan in short, your recommendation on the old prompt, the models you propose, the context limit (120,000 tokens unless they want another), and every `kept` or `missing:` line that makes this host differ from the author's. `full` installs the hooks for Claude Code, OpenCode and Pi ([hooks/README.md](hooks/README.md)); with `apply` they are optional.
 
-## 5. Apply
+## 5. Single parts with `apply`
 
 ```bash
 python3 install.py apply --models models.json      # plus --home, --replace-prompt or --keep-text, --drop-profile-prompts,
@@ -100,15 +122,20 @@ Sessions that are open keep their old prompt, yours included. Ask the user to op
 
 Tell the user what changed, which profiles still need a model, the backup path, and how to undo: `python3 install.py uninstall`, with `--home` if you used it. The cloned folder is needed for that.
 
+## Plugins
+
+The flow runs without any plugin. The author also uses `paseo-smart-session` (npm), which keeps a state file per session and asks for a compaction in time; the Lead playbook names its folder for the ledger. It is third-party code: offer it, do not install it unasked.
+
 ## Without Python
 
-Replace the three `{{...}}` names in `flow/core.md` and `flow/lead.md` (`FLOW_DIR`: where you put the `flow` folder, for example `~/.paseo/flow` as an absolute path; `BACKUP_DIR`: any folder outside the project; `CONTEXT_CAP`: 120000). Copy the `flow` folder there, then put the text of `core.md` into the host setting "Append system prompt" and create the profiles of `profiles/profiles.json` under Settings, Host, Agent profiles.
+Replace the three `{{...}}` names in `flow/core.md` and `flow/lead.md` (`FLOW_DIR`: where you put the `flow` folder, for example `~/.paseo/flow` as an absolute path; `BACKUP_DIR`: any folder outside the project; `CONTEXT_CAP`: 120000). Copy the `flow` folder there, make the files in `flow/bin` executable, then put the text of `core.md` into the host setting "Append system prompt" and create the profiles of `profiles/profiles.json` under Settings, Host, Agent profiles.
 
 # Edit this repo
 
-- `flow/core.md` is paid for by every request of every agent. Keep it under 1,900 tokens (characters / 4). A rule for one situation belongs in a playbook.
+- `flow/core.md` is paid for by every request of every agent. Keep it under 2,500 tokens (characters / 4). A rule for one situation belongs in a playbook.
 - One rule in one place. Do not repeat a rule of `core.md` in `lead.md` or a profile note.
 - Numbers in `flow/lead.md` section 1 are enforced by `hooks/claude/paseo-lead-read-budget.py`; change both.
 - A change to a rule also updates `docs/guide.md` and `docs/guide.vi.md`. English and Vietnamese pages say the same.
-- No model names, personal paths, keys or project names in any file.
+- No personal paths, keys or project names in any file. Model names only in `profiles/models.full.json` and `rules/opencode-agents/`.
+- A file the flow needs is installed by `install.py` or `full.py`, with a test. `full` on an empty host must give the whole flow.
 - Check: `python3 -m unittest discover -s tests`.

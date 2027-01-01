@@ -21,6 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 FLOW_SRC = REPO_ROOT / "flow"
+FLOW_TOOLS = ("heavy", "ui-check.py", "flow-report.py", "claude-codemode")
 PROFILES_SRC = REPO_ROOT / "profiles" / "profiles.json"
 HOOKS_SRC = REPO_ROOT / "hooks"
 
@@ -37,6 +38,20 @@ CLAUDE_MATCHER = (
     r"WebFetch|NotebookRead|ReadMcpResourceTool|CronCreate|ScheduleWakeup|"
     r"mcp__paseo__.*|mcp__claude-in-chrome__.*|mcp__computer-use__.*)$"
 )
+# Files the chosen hooks import. They are installed, checked and removed with them.
+HELPER_SPECS = {
+    "claude-agent": (
+        "hooks/claude/paseo_agent.py",
+        ".claude/hooks/paseo_agent.py",
+        0o644,
+    ),
+    "js-agent": (
+        "hooks/shared/paseo-agent.mjs",
+        ".config/agent-hooks/paseo-agent.mjs",
+        0o644,
+    ),
+}
+HOOK_HELPERS = {"claude": "claude-agent", "opencode": "js-agent", "pi": "js-agent"}
 CLAUDE_HOOK_BASENAME = "paseo-lead-read-budget.py"
 HOOK_SPECS = {
     "opencode": (
@@ -55,6 +70,18 @@ HOOK_SPECS = {
         0o755,
     ),
 }
+
+FILE_SPECS = {**HOOK_SPECS, **HELPER_SPECS}
+
+
+def with_helpers(hooks):
+    """The chosen hooks, each helper once and before the hook that needs it."""
+    names = []
+    for hook in hooks:
+        for name in (HOOK_HELPERS[hook], hook):
+            if name not in names:
+                names.append(name)
+    return names
 
 
 class InstallError(Exception):
@@ -144,9 +171,12 @@ def backup_sources(backup_root, sources):
             target = destination / relative
             if source.is_dir():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(source, target)
+                # locks of running commands come and go while this copies
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns("*.lock"))
                 for root, _dirs, files in os.walk(source):
                     for name in files:
+                        if name.endswith(".lock"):
+                            continue
                         original = Path(root) / name
                         copy_path = target / original.relative_to(source)
                         if not copy_path.is_file():
@@ -591,6 +621,15 @@ def plan_flow_files(flow_dir, backup_dir, context_cap):
                 "label": str(source.relative_to(FLOW_SRC)),
             }
         )
+    for name in FLOW_TOOLS:
+        ops.append(
+            {
+                "path": flow_dir / "bin" / name,
+                "data": read_bytes(FLOW_SRC / "bin" / name, "flow tool"),
+                "new_mode": 0o755,
+                "label": "bin/" + name,
+            }
+        )
     for op in ops:
         target = op["path"]
         if target.exists() and target.is_dir():
@@ -674,8 +713,8 @@ def plan_hooks(selected, user_home, old_hooks):
             manifest_files.append({"path": item["path"], "hook": item.get("hook")})
 
     file_ops = []
-    for hook in selected:
-        rel_source, rel_target, new_mode = HOOK_SPECS[hook]
+    for hook in with_helpers(selected):
+        rel_source, rel_target, new_mode = FILE_SPECS[hook]
         source = REPO_ROOT / rel_source
         data = read_bytes(source, "hook source")
         target = user_home / rel_target
@@ -1304,7 +1343,7 @@ def reload_paseo(home, no_reload):
 
 
 def verify_hook_target(hook, target):
-    rel_source, _rel_target, new_mode = HOOK_SPECS[hook]
+    rel_source, _rel_target, new_mode = FILE_SPECS[hook]
     expected = read_bytes(REPO_ROOT / rel_source, "hook source")
     target = Path(target)
     if not target.exists() or target.is_dir():
@@ -1328,14 +1367,14 @@ def verify_manifest_hooks(manifest, user_home):
         return True
     ok = True
     targets = {
-        (user_home / spec[1]).resolve(): hook for hook, spec in HOOK_SPECS.items()
+        (user_home / spec[1]).resolve(): hook for hook, spec in FILE_SPECS.items()
     }
     for item in files_list:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str):
             continue
         target = Path(item["path"])
         hook = item.get("hook")
-        if hook not in HOOK_SPECS:
+        if hook not in FILE_SPECS:
             hook = targets.get(target.resolve())
         if hook is None:
             print("hook file %s: mismatch (unknown hook)" % target)
@@ -1404,8 +1443,8 @@ def run_verify(args, paths):
         if manifest is not None and not verify_manifest_hooks(manifest, user_home):
             ok = False
     else:
-        for hook in paths["selected_hooks"]:
-            target = user_home / HOOK_SPECS[hook][1]
+        for hook in with_helpers(paths["selected_hooks"]):
+            target = user_home / FILE_SPECS[hook][1]
             if not verify_hook_target(hook, target):
                 ok = False
 
@@ -1549,7 +1588,7 @@ def run_uninstall(args, paths):
     )
     hook_remove = []
     allowed_hook_paths = {
-        (paths["user_home"] / spec[1]).resolve() for spec in HOOK_SPECS.values()
+        (paths["user_home"] / spec[1]).resolve() for spec in FILE_SPECS.values()
     }
     files_list = hooks_manifest.get("files")
     if isinstance(files_list, list):
@@ -1658,7 +1697,7 @@ def run_uninstall(args, paths):
         print("removed manifest: %s" % manifest_path)
 
     # Remove now-empty directories that the install created or filled.
-    for directory in [flow_dir / "playbooks", flow_dir]:
+    for directory in [flow_dir / "playbooks", flow_dir / "bin", flow_dir]:
         try:
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
@@ -1686,8 +1725,8 @@ def build_parser():
         "command",
         nargs="?",
         default="plan",
-        choices=("plan", "apply", "verify", "uninstall"),
-        help="action to run (default: plan)",
+        choices=("plan", "apply", "full", "verify", "uninstall"),
+        help="action to run (default: plan); full installs everything the author runs",
     )
     parser.add_argument(
         "--home", default=None, help="Paseo home (default: $PASEO_HOME or ~/.paseo)"
@@ -1744,23 +1783,38 @@ def build_parser():
         ),
     )
     parser.add_argument(
+        "--dry-run", action="store_true", help="full: show the changes, write nothing"
+    )
+    parser.add_argument(
+        "--replace-models",
+        action="store_true",
+        help="full: also set the models of role profiles that already exist",
+    )
+    parser.add_argument(
         "--no-reload", action="store_true", help="skip paseo reload after apply"
     )
     return parser
 
 
 def main(argv):
+    import full  # it uses this module, so not at the top
+
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "full":
+            full.defaults(args)
         paths = resolve_paths(args)
+        if args.command == "full":
+            return full.run(args, paths)
         if args.command == "plan":
             return run_plan(args, paths)
         if args.command == "apply":
             return run_apply(args, paths)
         if args.command == "verify":
-            return run_verify(args, paths)
+            return max(run_verify(args, paths), full.verify(paths))
         if args.command == "uninstall":
+            full.uninstall(paths)
             return run_uninstall(args, paths)
         fail("unknown command: %s" % args.command)
     except InstallError as exc:
@@ -1770,4 +1824,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.modules["install"] = sys.modules["__main__"]
     sys.exit(main(sys.argv[1:]))

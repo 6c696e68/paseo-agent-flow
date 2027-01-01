@@ -7,14 +7,11 @@
 // LAUNCH: `paseo run` / `paseo send` (CLI) register no finish subscription, so a child launched
 //   or resumed that way finishes silently. Lead uses the paseo MCP tools.
 // Sessions not started by Paseo are untouched.
-import { readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { bySession } from "../../agent-hooks/paseo-agent.mjs";
 
 const ASK_TOOLS = new Set(["question", "plan_exit", "plan_enter"]);
 const SHELL_TOOLS = new Set(["bash", "shell"]);
 const CODE_TOOLS = new Set(["execute", "codemode"]);
-const AGENTS_DIR = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "agents");
 // Command position only, so `rg "paseo run" notes.md` passes.
 const CMD_POS = String.raw`(?:^|[;&|(\x60\n]|\$\(|\b(?:do|then|else|xargs|exec|env|time|nohup)\s)\s*(?:\w+=\S*\s+)*(?:\S*/)?`;
 const CLI_DISPATCH = new RegExp(CMD_POS + String.raw`paseo\s+(?:agent\s+)?(?:run|send)\b`);
@@ -28,35 +25,8 @@ const cache = new Map(); // sessionID -> { paseo: boolean, parent: string|null, 
 function lookup(sessionID) {
   const hit = cache.get(sessionID);
   if (hit && (hit.paseo || Date.now() - hit.at < 60000)) return hit;
-  let found = { paseo: false, parent: null, at: Date.now() };
-  let dirs = [];
-  try {
-    dirs = readdirSync(AGENTS_DIR);
-  } catch {
-    return found;
-  }
-  outer: for (const dir of dirs) {
-    let files = [];
-    try {
-      files = readdirSync(join(AGENTS_DIR, dir));
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".json")) continue;
-      let rec;
-      try {
-        const text = readFileSync(join(AGENTS_DIR, dir, file), "utf8");
-        if (!text.includes(sessionID)) continue;
-        rec = JSON.parse(text);
-      } catch {
-        continue;
-      }
-      if (rec?.runtimeInfo?.sessionId !== sessionID && rec?.persistence?.sessionId !== sessionID) continue;
-      found = { paseo: true, parent: rec?.labels?.["paseo.parent-agent-id"] || null, at: Date.now() };
-      break outer;
-    }
-  }
+  const who = bySession(sessionID);
+  const found = { paseo: who.found, parent: who.parent, at: Date.now() };
   cache.set(sessionID, found);
   return found;
 }

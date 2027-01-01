@@ -68,7 +68,7 @@ Chúng tôi chọn 120.000 vì mức này vẫn có lợi khi việc bàn giao t
 | Ghi chú profile 2.400 token, nạp mỗi lần xem danh sách profile | 200 token | Chúng lặp lại luật của vai trò |
 | Việc giao diện chỉ do chính builder kiểm | Một reviewer mở màn hình đang chạy | Trong lần thử, nó tìm ra lỗi bố cục mà chúng tôi cài sẵn |
 | Agent đắt nhất đi tra cứu web | Có Researcher | Giữ nội dung trang web khỏi ngữ cảnh của Lead |
-| Không có luật về quota | Cảnh báo ở 50%, chạy từng agent một ở 80%, không gọi thêm ở 100% | Các vai trò rẻ có thể đang dùng chung một quota |
+| Không có luật về quota | Cảnh báo ở 50%, chạy từng agent một ở 95%, không gọi thêm ở 100% | Các vai trò rẻ có thể đang dùng chung một quota |
 | Không có chế độ chạy khi vắng người | Bản cam kết, nhật ký, câu hỏi để lại, điều kiện dừng | Việc vẫn chạy mà không phải đoán ý người dùng |
 
 Vai trò được ghi ở dòng đầu của gói tin (`role: peer`). Ban đầu chúng tôi định đặt luật của Lead vào profile Lead. Nhưng dữ liệu trên máy cho thấy các phiên gốc thường được mở mà không dùng profile đó, trên nhiều nhà cung cấp. Khi ấy Lead sẽ mất luật mà không có lỗi nào hiện ra.

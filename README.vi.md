@@ -4,7 +4,7 @@
 
 Một quy trình làm việc dựng sẵn cho các AI agent lập trình chạy trong [Paseo](https://paseo.sh). Bạn chỉ nói chuyện với một agent là Lead. Việc nhỏ thì Lead tự làm, việc lớn thì giao cho các agent chuyên trách, cho một agent không tham gia viết code kiểm tra lại, rồi báo cáo cho bạn.
 
-Quy trình này được thiết kế để tốn ít quota. Phần luật mà agent nào cũng phải mang chỉ khoảng 1.700 token. Phần còn lại nằm trong các file, chỉ đọc khi cần.
+Quy trình này được thiết kế để tốn ít quota. Phần luật mà agent nào cũng phải mang chỉ khoảng 2.500 token. Phần còn lại nằm trong các file, chỉ đọc khi cần.
 
 ## Cài đặt: để AI của bạn làm
 
@@ -15,19 +15,21 @@ Dán đoạn này vào một agent bất kỳ đang chạy trên máy cài Paseo
 rồi cài quy trình này lên máy này. Cho tôi xem kế hoạch trước khi thay đổi bất cứ thứ gì.
 ```
 
-Agent sẽ tải repo về, cho bạn xem những gì sắp đổi, hỏi bạn muốn dùng model nào, sao lưu, cài, rồi kiểm tra kết quả. Muốn gỡ thì chỉ cần một lệnh.
+Agent sẽ tải repo về, cho bạn xem những gì sắp đổi, sao lưu, cài trọn bộ đúng như tác giả đang dùng, rồi kiểm tra kết quả. Muốn gỡ thì chỉ cần một lệnh.
 
 Nếu muốn tự làm:
 
 ```bash
 git clone https://github.com/6c696e68/paseo-agent-flow && cd paseo-agent-flow
-python3 install.py plan                          # xem trước, không ghi gì
-python3 install.py apply --models models.json    # sao lưu rồi cài
+python3 install.py full --dry-run     # xem trước, không ghi gì
+python3 install.py full               # sao lưu rồi cài trọn bộ
 python3 install.py verify
-python3 install.py uninstall                     # trả lại như cũ
+python3 install.py uninstall          # trả lại như cũ
 ```
 
-Cần có Paseo (đã thử trên bản 0.22.4) và Python 3.9 trở lên. Cách viết `models.json` nằm trong [AGENTS.md](AGENTS.md#3-models).
+`full` cài prompt, các playbook, mười profile kèm model của tác giả, mọi hook, các công cụ, file luật chung, Claude Code Mode cho Lead và tự nén ở 250.000 token. Model và file bạn đã có thì được giữ nguyên; thêm `--replace-models` nếu muốn lấy cả model của tác giả. Những thứ máy cần có nằm trong [AGENTS.md](AGENTS.md#1-look). Muốn tự chọn từng phần và model thì dùng `apply`.
+
+Cần có Paseo (đã thử trên bản 0.23.2) và Python 3.9 trở lên.
 
 ## Cách hoạt động
 
@@ -79,7 +81,7 @@ Số liệu lấy từ một máy Paseo dùng thật: 30 ngày, khoảng 1.000 p
 
 - **Tốn nhất là phiên dài.** 10% phiên lớn nhất chiếm 73% chi phí. Mỗi lượt gọi đều đọc lại toàn bộ cuộc trò chuyện, nên phần cũ bị tính tiền hết lần này đến lần khác.
 - **Vì vậy quy trình cắt phiên sớm.** Ticket mới thì dùng builder mới. Agent con vượt 120.000 token thì thay bằng phiên mới thay vì gọi lại. Tính lại nhật ký cũ với giới hạn này thì chi phí giảm 26 đến 32%. Đây là con số ước tính, chưa phải kết quả đo sau khi dùng.
-- **Luật chung ngắn, chi tiết đọc khi cần.** Phần luôn phải nạp giảm từ khoảng 7.400 token xuống khoảng 1.700.
+- **Luật chung ngắn, chi tiết đọc khi cần.** Phần luôn phải nạp giảm từ khoảng 7.400 token xuống khoảng 2.500. Lúc đầu là 1.700; phần thêm là các luật buộc builder tự chứng minh kết quả.
 - **Ít agent hơn.** 58% phiên do người dùng mở chỉ có tối đa 10 lượt gọi model, nên đường mặc định không gọi thêm agent nào.
 
 Bạn có thể xem số liệu của chính mình bằng `python3 tools/usage_report.py`, nếu có cài plugin paseo-stats.
@@ -92,14 +94,17 @@ Bạn có thể xem số liệu của chính mình bằng `python3 tools/usage_r
 | [flow/core.md](flow/core.md) | Prompt mà mọi agent đều nhận: luật chung, mỗi vai trò một khối, cách Lead chọn đường |
 | [flow/lead.md](flow/lead.md) | Sổ tay của Lead cho đường Team |
 | [flow/playbooks/](flow/playbooks) | Các tình huống ít gặp: xử lý sự cố, worktree, chạy khi vắng người, nghiên cứu, bản đồ tính năng |
-| [profiles/profiles.json](profiles/profiles.json) | Mười profile agent, chưa gắn model |
+| [flow/bin/](flow/bin) | `heavy` xếp hàng bộ test, build và trình duyệt theo RAM đo được; `ui-check.py` kiểm tra màn hình; `flow-report.py` cho biết một việc theo đội tốn bao nhiêu |
+| [profiles/](profiles) | Mười profile agent, và model tác giả dùng cho từng profile |
+| [rules/](rules) | File luật chung và các agent OpenCode chạy cùng quy trình |
 | [hooks/](hooks) | Bộ chặn tùy chọn, ép một số luật trong Claude Code, OpenCode và Pi |
 | [docs/guide.vi.md](docs/guide.vi.md) | Luật, gói tin, cách tinh chỉnh, câu hỏi thường gặp |
 | [docs/report.vi.md](docs/report.vi.md) | Bản phân tích đứng sau thiết kế này |
-| [install.py](install.py), [tools/](tools), [tests/](tests) | Script cài đặt, báo cáo sử dụng, bộ test |
+| [install.py](install.py), [full.py](full.py), [tools/](tools), [tests/](tests) | Script cài đặt, báo cáo sử dụng, bộ test |
 
 ## Nên biết
 
+- Với `full`, các agent chạy mà không hỏi xin quyền (`bypassPermissions` trong Claude Code, `auto_accept` trong OpenCode), vì không có ai ngồi xem phiên của agent con. Chỉ cài trên máy và dự án mà bạn chấp nhận điều đó.
 - Các prompt viết bằng tiếng Anh để model nào cũng làm theo tốt. Agent vẫn trả lời bằng ngôn ngữ của bạn.
 - Phiên đang chạy vẫn giữ prompt cũ. Cài xong hãy mở phiên mới.
 - Script cài đặt không bao giờ đổi model của profile bạn đã có.

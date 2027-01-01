@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Token report of one Paseo Lead and its children. Read-only.
+
+  flow-report.py <lead-id or prefix> [--until 2026-12-31T18:14:05Z] [--json]
+  flow-report.py --all [--since 2026-12-28]      one line per Claude Lead
+
+Claude agents are counted from their transcripts. opencode and pi agents only have the totals Paseo shows,
+so they are listed apart, and --until does not cut them. Reviews are counted per reviewer: its first verdict, then
+every defect verdict. `?` means its last message had no status, so Lead did not get the packet.
+"no room" counts the times `heavy` sent a command of a child away (exit 75).
+"""
+
+import argparse
+import collections
+import glob
+import json
+import os
+import re
+import sqlite3
+import sys
+
+HOME = os.path.expanduser("~")
+PASEO = os.environ.get("PASEO_HOME") or os.path.join(HOME, ".paseo")
+
+
+def agents():
+    """Paseo keeps agents in paseo.db since 2027-01-01, before that one JSON file each."""
+    out = {}
+    db = os.path.join(PASEO, "paseo.db")
+    if os.path.exists(db):
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            for (record,) in con.execute("SELECT record_json FROM agents"):
+                d = json.loads(record)
+                out[d["id"]] = d
+        except sqlite3.OperationalError as error:
+            if "no such" not in str(error):
+                raise
+        finally:
+            con.close()
+    if out:
+        return out
+    for f in glob.glob(os.path.join(PASEO, "agents", "*", "*.json")):
+        try:
+            with open(f) as h:
+                d = json.load(h)
+            out[d["id"]] = d
+        except (ValueError, KeyError, OSError):
+            continue
+    return out
+
+
+def parent(a):
+    return (a.get("labels") or {}).get("paseo.parent-agent-id")
+
+
+def role(a):
+    m = re.match(r"\s*(peer-strong|peer|reviewer-strict|reviewer-ui|reviewer|scout-analyze|scout|researcher|secretary)\b",
+                 a.get("title") or "", re.I)
+    if m and not (m.group(1).lower() == "reviewer" and re.match(r"\s*reviewer[ -]ui\b", a.get("title") or "", re.I)):
+        return m.group(1).lower()
+    p = transcript(a)  # a title such as "Fix 1: ..." names no role, the packet does
+    if p:
+        with open(p) as h:
+            m = re.search(r"role: *([a-z-]+)", h.read(200000))
+    return m.group(1) if m else "other"
+
+
+def transcript(a):
+    sid = (a.get("runtimeInfo") or {}).get("sessionId")
+    if not sid or not str(a.get("provider", "")).startswith("claude"):
+        return None
+    hits = glob.glob(os.path.join(HOME, ".claude", "projects", "*", glob.escape(sid) + ".jsonl"))
+    return hits[0] if hits else None
+
+
+def text_of(c):
+    if isinstance(c, str):
+        return c
+    return " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+NOTICE = re.compile(r"Agent ([0-9a-f-]{36}) \(.*?<agent-response>(.*?)</agent-response>", re.S)
+
+
+def add_notices(t, notices, seen):
+    """One message can carry several notices, and one notice can be stored twice."""
+    for aid, body in NOTICE.findall(t):
+        if (aid, body) in seen:
+            continue
+        seen.add((aid, body))
+        s = re.search(r"^\W*status\W*:\W*(\w+)", body, re.M | re.I)
+        notices.append((aid, s.group(1).lower() if s else "?"))
+
+
+def read(path, until=None):
+    """Requests are deduplicated by message id: one reply spans several transcript lines."""
+    trig, reqs, compactions, notices, goal, seen = "", {}, 0, [], False, set()
+    with open(path) as h:
+        for line in h:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("isVirtual"):
+                continue
+            ts = d.get("timestamp") or ""
+            if until and ts and ts > until:
+                continue
+            m = d.get("message") or {}
+            c = m.get("content")
+            if d.get("type") == "user":
+                t = text_of(c)
+                if d.get("isCompactSummary"):
+                    compactions += 1
+                if t:
+                    trig = "stop" if "hook feedback" in t[:200].lower() else "other"
+                    goal = goal or bool(re.search(r"<command-name>/goal</command-name>", t))
+                    add_notices(t, notices, seen)
+            elif d.get("type") == "attachment":  # a notice that arrived in the middle of a turn
+                a = d.get("attachment") or {}
+                if a.get("type") == "queued_command":
+                    add_notices(text_of(a.get("prompt")), notices, seen)
+            elif d.get("type") == "assistant" and m.get("usage") and m.get("id"):
+                e = reqs.setdefault(m["id"], {"trig": trig, "tool": False})
+                e["u"] = m["usage"]
+                e["tool"] = e["tool"] or any(isinstance(b, dict) and b.get("type") == "tool_use" for b in c or [])
+    r = collections.Counter(requests=0, cache_read=0, cache_write=0, output=0, max_context=0, idle_turns=0, idle_cache_read=0)
+    for e in reqs.values():
+        u = e["u"]
+        cr, cw = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
+        ctx = cr + cw + (u.get("input_tokens") or 0)
+        if not ctx:
+            continue
+        r["requests"] += 1
+        r["cache_read"] += cr
+        r["cache_write"] += cw
+        r["output"] += u.get("output_tokens") or 0
+        r["max_context"] = max(r["max_context"], ctx)
+        if e["trig"] == "stop" and not e["tool"]:
+            r["idle_turns"] += 1
+            r["idle_cache_read"] += cr
+    r = dict(r)
+    r.update(compactions=compactions, goal=goal)
+    return r, notices
+
+
+def metric(a, label):
+    return next((x.get("value") for x in a.get("sessionMetrics") or [] if x.get("label") == label), None)
+
+
+def minutes(a):
+    from datetime import datetime
+    f = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))
+    try:
+        return round((f(a["updatedAt"]) - f(a["createdAt"])).total_seconds() / 60, 1)
+    except (KeyError, ValueError):
+        return None
+
+
+def report(lead, all_agents, until):
+    path = transcript(lead)
+    if not path:
+        return None
+    r, notices = read(path, until)
+    kids = [a for a in all_agents.values() if parent(a) == lead["id"] and not (until and a["createdAt"] > until)]
+    by, other, rounds, first, no_room = {}, [], collections.Counter(), {}, 0
+    for a in kids:
+        p = transcript(a)
+        if p:
+            k = read(p, until)[0]
+            with open(p) as h:
+                no_room += sum("heavy: no room after" in line and '"tool_result"' in line for line in h)
+            b = by.setdefault(role(a), collections.Counter())
+            b["agents"] += 1
+            for f in ("requests", "cache_read", "cache_write", "output"):
+                b[f] += k[f]
+            b["max_context"] = max(b["max_context"], k["max_context"])
+        else:
+            other.append({"role": role(a), "title": a.get("title"), "tokens": metric(a, "Tokens"), "minutes": minutes(a)})
+    known = {a["id"]: a for a in kids}
+    for aid, status in notices:
+        a = known.get(aid)
+        if a and role(a) in ("reviewer", "reviewer-strict", "reviewer-ui"):
+            first.setdefault(aid, (role(a), status, a.get("title") or ""))
+            rounds[aid] += status == "defect"
+    return {"id": lead["id"], "title": lead.get("title"), "created": lead["createdAt"], "until": until, "lead": r,
+            "claude_children": {k: dict(v) for k, v in by.items()}, "other_children": other,
+            "defects": dict(rounds), "first_verdict": first, "no_room": no_room}
+
+
+def pct(a, b):
+    return "%.0f%%" % (100 * a / b) if b else "-"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("lead", nargs="?")
+    ap.add_argument("--until", help="UTC time, 2026-12-31T18:14:05Z")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--since", default="", help="date, 2026-12-28")
+    ap.add_argument("--json", action="store_true")
+    o = ap.parse_args()
+    if o.until and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", o.until):
+        ap.error("--until must look like 2026-12-31T18:14:05Z")
+    ags = agents()
+    if o.all:
+        ids = {parent(a) for a in ags.values()} - {None}
+        leads = sorted((ags[i] for i in ids if i in ags and ags[i]["createdAt"] >= o.since), key=lambda a: a["createdAt"])
+    elif o.lead:
+        leads = [a for i, a in ags.items() if i.startswith(o.lead)]
+        if len(leads) != 1:
+            sys.exit("%d agents match %r" % (len(leads), o.lead))
+    else:
+        ap.error("give a lead id or --all")
+    reps = [x for x in (report(a, ags, o.until) for a in leads) if x]
+    if not reps:
+        sys.exit("no Claude transcript found")
+    if o.json:
+        print(json.dumps(reps, ensure_ascii=False, indent=1))
+        return
+    if o.all:
+        print("created     lead     goal  req  max ctx  cache read  idle turns  idle   compact  defects  title")
+        for x in reps:
+            r = x["lead"]
+            print("%s  %s  %-4s %4d  %6dK  %9.1fM  %10d  %-5s  %7d  %7d  %s" % (
+                x["created"][:10], x["id"][:7], "yes" if r["goal"] else "no", r["requests"], r["max_context"] // 1000,
+                r["cache_read"] / 1e6, r["idle_turns"], pct(r["idle_cache_read"], r["cache_read"]), r["compactions"],
+                sum(x["defects"].values()), (x["title"] or "")[:40].replace("\n", " ")))
+        return
+    x = reps[0]
+    r = x["lead"]
+    print("%s  %s%s" % (x["id"][:7], (x["title"] or "")[:70], "  (until %s)" % o.until if o.until else ""))
+    print("Lead: %d requests, max context %d, cache read %.1fM, cache write %.2fM, output %dK, compactions %d" % (
+        r["requests"], r["max_context"], r["cache_read"] / 1e6, r["cache_write"] / 1e6, r["output"] // 1000, r["compactions"]))
+    print("Idle: %d turns, %s of cache read, /goal %s" % (r["idle_turns"], pct(r["idle_cache_read"], r["cache_read"]), "used" if r["goal"] else "not used"))
+    print("\nClaude children")
+    for k, b in sorted(x["claude_children"].items()):
+        print("  %-16s %3d agents  %4d req  cache read %6.1fM  write %5.2fM  output %4dK  max context %d" % (
+            k, b["agents"], b["requests"], b["cache_read"] / 1e6, b["cache_write"] / 1e6, b["output"] // 1000, b["max_context"]))
+    print("\nOther children (Paseo totals, not cut by --until)")
+    for c in x["other_children"]:
+        print("  %-12s %6s min  %-22s %s" % (c["role"], c["minutes"], c["tokens"] or "-", (c["title"] or "")[:60]))
+    print("\nReview: role | first verdict | defect verdicts | title")
+    for aid, (kind, status, title) in x["first_verdict"].items():
+        print("  %-16s %-8s %d  %s" % (kind, status, x["defects"][aid], title[:60]))
+    for ui in (False, True):
+        seen = [s for k, s, _ in x["first_verdict"].values() if (k == "reviewer-ui") == ui]
+        print("%s reviews passed at once: %d of %d" % ("Screen" if ui else "Code", seen.count("done"), len(seen)))
+    print("Packets without a status: %d; no room: %d" % (sum(s == "?" for _, s, _ in x["first_verdict"].values()), x["no_room"]))
+
+
+if __name__ == "__main__":
+    main()

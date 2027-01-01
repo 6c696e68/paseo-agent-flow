@@ -6,15 +6,13 @@
 //   time with the same packet, so children never send (direct or via codemode).
 // LAUNCH: `paseo run` / `paseo send` (CLI) register no finish subscription, so a child launched
 //   or resumed that way finishes silently. Lead uses the paseo MCP tools.
-// A child has a `paseo.parent-agent-id` label in ~/.paseo/agents/*/<id>.json.
+// A child has a `paseo.parent-agent-id` label on its record in ~/.paseo/paseo.db.
 // pi sessions not started by Paseo are untouched.
 // @ts-nocheck
 
-import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const AGENTS_DIR = join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "agents");
 // ask_user (pi-ask-user), ask_user_question (rpiv), question / questionnaire, AskUserQuestion, plan approval
 const ASK_TOOL = /^(ask|question|questionnaire|ask_?user.*|.*user_?question.*|exit_?plan_?mode|plan_?(exit|enter|approve))$/i;
 const SEND_TOOL = /(^|__|_)send_agent_prompt$/;
@@ -35,28 +33,6 @@ const LAUNCH_RULE =
   "with the full agent id (create_agent takes subscribe: true; send_agent_prompt takes no subscribe field, and if it returns subscribed: false call subscribe_agent once; in pi they are native tools, " +
   "found with tool_search if not active). If those tools are missing, stop and tell the user to restart this Lead session.";
 
-let record: { found: boolean; parent: string | null } | undefined;
-
-function lookup(agentId: string) {
-  if (record?.found) return record;
-  let dirs: string[] = [];
-  try {
-    dirs = readdirSync(AGENTS_DIR);
-  } catch {
-    return { found: false, parent: null };
-  }
-  for (const dir of dirs) {
-    try {
-      const rec = JSON.parse(readFileSync(join(AGENTS_DIR, dir, agentId + ".json"), "utf8"));
-      record = { found: true, parent: rec?.labels?.["paseo.parent-agent-id"] || null };
-      return record;
-    } catch {
-      continue;
-    }
-  }
-  return { found: false, parent: null };
-}
-
 export function questionsUpReason(tool: string): string {
   return (
     `PASEO CHAIN QUESTIONS UP: you are a Paseo child; only Lead talks to the user, and a question shown ` +
@@ -72,9 +48,11 @@ export function questionsUpReason(tool: string): string {
   );
 }
 
-export default function (pi) {
+export default async function (pi) {
   const agentId = (process.env.PASEO_AGENT_ID || "").trim();
   if (!agentId) return;
+  const { byAgent } = await import(join(homedir(), ".config/agent-hooks/paseo-agent.mjs"));
+  let record;
 
   pi.on("tool_call", async (event) => {
     // Paseo-launched pi exposes the paseo MCP as one proxy tool: mcp__paseo {tool, args}.
@@ -90,7 +68,7 @@ export default function (pi) {
     const codeSend = code !== null && CODE_SEND.test(code);
     if (!isAsk && !isSend && !isCreate && !cliHit && !codeSend) return;
 
-    const who = lookup(agentId);
+    const who = record?.found ? record : (record = byAgent(agentId));
     if (!who.found) return;
     if (who.parent) {
       if (isAsk) return { block: true, reason: questionsUpReason(tool) };

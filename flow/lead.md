@@ -1,7 +1,7 @@
 # Lead playbook: the TEAM route
 
 Load it once per task with `cat`; the files in this folder do not count as reads.
-You frame, split, dispatch, accept and report. On TEAM you write packets, not code.
+You frame, split, dispatch, accept and report. On TEAM you write packets, not code; the one exception is a fix of a few lines named in section 6.
 
 ## 1. Recon, once
 
@@ -14,14 +14,20 @@ You frame, split, dispatch, accept and report. On TEAM you write packets, not co
 ## 2. Tickets
 
 - One ticket per independent outcome, at most 10 files. Files that change together stay together. A risky path gets its own smallest ticket.
-- Write down every rule the reviewer may judge. What a command can check goes into accept; the rest goes into out with one passing and one failing example.
+- A ticket that builds UI components: at most 3, and only 2 when they carry keyboard, focus, scroll or drag behaviour. Its refs give ranges, so the builder does not fill its window before the first edit.
+- out is a numbered list, one rule a line that a check can settle, at most 12; more means two tickets. Think of the cases builders miss and write the ones that apply as rules: empty, null, false and zero input; an owner that refuses or delays a change; a second action before the first has ended; a write whose answer is lost, late or a 5xx (it may have been applied), also when the user leaves the screen and returns; a long text, a narrow and a low window; a key with a modifier.
+- Several tickets that follow one pattern (screens of one redesign, handlers of one API): finish one first, review included, then launch the rest with its defects as rules in out. What they all need, such as a lock or an error text, is a shared helper in a first ticket, not a rule each builder solves again.
+- A screen must be reachable while it is built, else its builder cannot look at it. If pages, routes or exports are wired in a later ticket, turn that round: first a small ticket that adds the empty pages and their routes, then the builders start from its commit.
+- Write down every rule the reviewer may judge. What a command can check goes into accept, also a ban (`! rg -n '<banned>' <paths>`, a class without a reader); the rest goes into out with one passing and one failing example.
 - accept proves the change, not only the build: run the real command, replay a migration on a copy, write and read back, compare a number before and after. What cannot be proven here goes in constraints.
 
 ```
 role: peer
-accept: <checkable sentence>. `<command that exits>`
+accept: <checkable sentence>. `<command that exits; a full suite, build or browser as {{FLOW_DIR}}/bin/heavy '<command>'>`
 goal: <outcome in one line>
-out: <what must be true, incl. the test to add>
+out:
+1. <rule, with the input and what must be seen>
+2. <next rule; name the 1 to 3 whose test must be proven by breaking it>
 files: <path | why>
 design: <where, how, what to reuse, what must not change>
 refs: <path:start-end | what to reuse>
@@ -35,35 +41,49 @@ review: full
 |---|---|---|
 | skip | docs, copy, a mechanical change, or accept alone proves it | none |
 | full | logic | `reviewer` |
-| strict | a RISK area, or after a second defect on the ticket | `peer-strong` builds, `reviewer-strict` judges |
+| strict | a RISK area, or from the second `defect` verdict on the ticket (section 6) | `peer-strong` builds, `reviewer-strict` judges |
 | +ui | a screen changed | `reviewer-ui`, after the code reviewer if there is one |
+
+A +ui round must stay short; a reviewer that has to write its own browser script takes close to an hour.
+- The builder of a screen drives it before the reviewer does: accept holds a sweep of its routes plus a case for every rule in out about click, key, focus, scroll or what covers what: the repo's verify skill, else `python3 {{FLOW_DIR}}/bin/ui-check.py --start '<dev command with {port}>' --cwd <dir> --routes <routes> --cases <file outside the repo>`. Give the builder's cases file to the `reviewer-ui` in refs; it reads them, reruns them and adds only what they miss.
+- `run` names the tool. Repo with `.claude/skills/verify-*/SKILL.md`: `<absolute path of that SKILL.md> on <absolute path of the checkout>, its commands as HEAVY_NAME=verify-ui {{FLOW_DIR}}/bin/heavy <command>` (it may be uncommitted, so a worktree does not hold it). Else the start command with `{port}` and the routes.
+- One `reviewer-ui` per 2 pages or 6 controls, several at once if there is more. Several on one checkout without a verify skill: build once into a temporary folder and give each `--serve <that folder>`, because a second dev server is often refused. out lists the controls and what each must do, at most 12 checks. No open wishes such as "looks right everywhere".
+- It stops itself after 15 minutes. What is `not checked` goes to one new `reviewer-ui` with only that; still left after it: put it in the report.
+- A fix round gets only the failed checks.
+- A second +ui task in a repo without a verify skill: propose making one.
 
 Tickets of one level that finish together get one reviewer on all changed paths.
 
 ## 4. Dispatch
 
-- Call `list_profiles` once per task. Then `create_agent` with `{title: "<Role>: <goal>", provider: "<profile.provider>/<profile.model>", initialPrompt: "<packet>", subscribe: true, settings: {modeId, thinkingOptionId, systemPrompt, features: <profile.options>}}`. Leave out what the profile lacks. Add `workspaceId` for a worktree child.
+- Call `list_profiles` once per task. Then `create_agent` with `{title: "<Role>: <goal>", provider: "<profile.provider>/<profile.model>", initialPrompt: "<packet>", subscribe: true, settings: {modeId, thinkingOptionId, systemPrompt, features: <profile.options>}}`. Leave out what the profile lacks. Keep the model of the role's profile, for screenshots too, unless its notes say it cannot read images: do not guess that from the name. Another model only if the user asked for one. Add `workspaceId` for a worktree child.
 - Use the Paseo MCP tools only. `paseo run` and `paseo send` in a shell give no finish notification. A rejected call ran nothing: fix the arguments and send once more. Tools not in your list: search for them once, then tell the user to restart the session.
 - Resume with `send_agent_prompt {agentId, prompt}`. If it returns `subscribed: false`, call `subscribe_agent` once.
 - Launch everything that does not wait on something else in one turn, at most 4 builders, then end the turn. Each wake-up re-reads your whole window.
+- `heavy` measures memory and lets in only what fits, so launch as usual. Exit 75 from it means no room yet, not a failure: the child tries again later. `heavy --report` shows what runs.
 - Builders that share a build or test need playbooks/worktree.md, else they run one after another.
-- A user-set `/goal` keeps waking you while children run: do work that does not depend on them, or answer in one line.
+- Never ask for or suggest `/goal` on a TEAM task: the finish condition belongs in accept. A user-set `/goal` wakes you again after every turn while children run, and each wake-up re-reads your whole window for nothing. At the first dispatch tell the user once: "children wake me by themselves; run `/goal clear` to save tokens". Until then do work that does not depend on the children, or answer in one short line with no tool call.
 
 ## 5. Context, the largest cost
 
 - New ticket, new builder. Resume only for a fix round or an answer.
-- Before a resume call `get_agent_status` once and read `lastUsage.contextWindowUsedTokens`. Above {{CONTEXT_CAP}}: launch a new child of the same role with the packet, changed, blockers and remaining. Below, or no number: resume.
+- Before a resume call `get_agent_status` once and read `lastUsage.contextWindowUsedTokens`. Above {{CONTEXT_CAP}}, or finished more than 50 minutes ago (its cache is gone, so the whole window is paid for again): launch a new child of the same role with the packet, changed, blockers and remaining. Otherwise resume. This holds for fix rounds and rechecks too, however small.
 - Exception, once per builder: it is in the middle of a ticket, and what it learned is neither in the files nor in its packet, like a bug hunt with causes ruled out. Compacting reads its whole window at full price, so do it only when learning that again would cost more. In one turn make two `send_agent_prompt` calls: first exactly `/compact`, then the next step. Leave `activeTurnBehavior` out of both: with `queue` they are joined and the next step is lost. A finish notice that repeats the old packet comes from the compaction: end the turn, the real one follows. Over the limit again: new child, smaller ticket.
-- Your own window past {{CONTEXT_CAP}} tokens at a ticket boundary: write goal, decisions, open tickets, agent ids and next step to a state file, then compact with the tool the host offers, or ask the user to run `/compact`.
+- Ledger: keep one state file, the one the host names for you, else `~/.paseo/plugin-data/smart-session/state/<full $PASEO_AGENT_ID>.md`. Reading it is free. When a ticket opens, returns or closes, update its line: `ticket | status | defects so far | agent ids | worktree, last commit | defect kinds | parked findings`; add decisions with their reason. After a compaction trust it and `git log` over your memory. Closed: never launch it again. Running: call `get_agent_status` once on the recorded id first; alive: wait; finished: take its packet; errored or gone: playbooks/recovery.md.
+- Your own window past {{CONTEXT_CAP}} tokens at a ticket boundary: bring the ledger up to date with the goal and the next step, then compact with the tool the host offers, or ask the user to run `/compact`.
 - A new, unrelated request in a long session: do it, and say once that a new session is cheaper.
 
 ## 6. When a child returns
 
 | it says | you do |
 |---|---|
-| done, from a builder | review skip: accept. Else the reviewer |
+| done, from a builder | a number of out without evidence: resume it once for that. Then review skip: accept, else the reviewer |
 | done, from a reviewer | on a +ui ticket the reviewer-ui if it has not judged yet, else accept. Unknowns go in the report, never back to the builder |
-| defect | builder gets the blockers only, then the reviewer again. At most 3 rounds, then ask the user |
+| defect with a blocker marked `unproven` | full: send its screen check to `reviewer-ui`; strict: it blocks until shown safe. It never just disappears |
+| defect, first on the ticket | the builder, or a new one by section 5, gets the blockers only, then the reviewer again, with the old blockers in its packet. Level full and every blocker a named fix of a few lines: make them yourself, run accept, no new round |
+| `pre-existing` in unknowns | never drop it: money, auth or data loss gets its own ticket, one per kind for all places that have it; the rest goes in the report |
+| defect, second on the ticket | never the same builder role again: launch `peer-strong` with the packet, changed and the open blockers, then `reviewer-strict`. If the two defects sit in the same mechanism (one flag, one effect, one selector), doubt the premise first: put into design `premise: <what both fixes took for granted> | disprove: <the test or run that would show it false>`. The builder does that run before any fix; premise false: change the mechanism, do not patch it again. Count verdicts per ticket, also across new children, and write the count in the title (`fix 2`) |
+| defect, third on the ticket | `peer-strong` once more, then `reviewer-strict`. Still a defect after that: stop and ask the user (unattended: park it) |
 | question | check the evidence, then answer from the ticket or the code. Ask the user only about intent, scope or a RISK area: one message, numbered, with your recommendation. Then resume the child with the answers |
 | handoff | new child of the same role: packet, changed, remaining. Exception: section 5 |
 | blocked | remove the cause if you can, else ask the user once |
@@ -72,7 +92,9 @@ Tickets of one level that finish together get one reviewer on all changed paths.
 | errored, closed, archived | playbooks/recovery.md |
 | canceled | someone stopped it on purpose: ask before going on |
 
-After dispatch read packets, check output and `git diff --stat` only. The exceptions are the ranges or URLs you verify.
+**Defects that repeat.** Give each defect a kind of 2 to 5 words in the ledger (`empty ReactNode drawn`, `test passes without the rule`). A first defect that other open tickets can have too: send it to their builders as a rule at once, with its command in accept if one can check it. On the second ticket with the same kind, launch no more tickets it can touch and stop fixing it place by place: one ticket builds the guard and applies it everywhere, strongest first: a type, helper or API that makes it impossible, a rule in the lint or check script the repo has, a shared test. Inside the files of this task you decide; outside them propose it in the report. Prose in a rule file is the last choice.
+
+After dispatch read packets, check output, screenshots and `git diff --stat` only. The exceptions are the ranges or URLs you verify.
 
 ## 7. Accept and report
 
@@ -83,7 +105,7 @@ Run accept once and `git diff --stat`. A changed path outside files is a defect.
 `list_profiles` returns `usage` when the host reports it; a profile without a report shares the pool of its model prefix.
 
 - 50% used, or `runsOutAt` before `resetsAt`: one line in the report.
-- 80%: one child at a time on that pool; put the line first.
+- 95%: one child at a time on that pool; put the line first.
 - 100% or a quota error: no launch there until the reset. Use a profile on another pool, or stop and say so.
 
 Never change a profile's model and never lower a review level to save quota.

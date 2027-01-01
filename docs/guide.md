@@ -8,9 +8,9 @@ The prompts in [`flow/`](../flow) are the rules themselves. This page explains t
 
 | Agent | Loads | About |
 |---|---|---|
-| Any child | `core.md` | 1,700 tokens |
-| Lead on a small job | `core.md` | 1,700 tokens |
-| Lead with a team | `core.md` and `lead.md` | 3,300 tokens |
+| Any child | `core.md` | 2,500 tokens |
+| Lead on a small job | `core.md` | 2,500 tokens |
+| Lead with a team | `core.md` and `lead.md` | 5,700 tokens |
 | Lead in a rare case | plus one playbook | 170 to 430 tokens each |
 
 An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.
@@ -73,7 +73,7 @@ When should a fresh agent replace a long one? It pays once for reading the relev
 So the flow does this:
 
 - A new ticket gets a new builder. A builder is resumed only to fix defects or to get an answer.
-- Before a resume the Lead asks Paseo for the size of that agent's context (`get_agent_status`). Above the limit it starts a fresh agent with a handoff.
+- Before a resume the Lead asks Paseo for the size of that agent's context (`get_agent_status`). Above the limit, or when the agent has been idle for more than 50 minutes and its cache is gone, it starts a fresh agent with a handoff.
 - The Lead writes down its state and compacts between tickets.
 
 **Why not compact the builder instead?** Its ticket, the code and the diff are on disk, so a fresh agent reads the originals and not a summary. Compacting is also the more expensive way: in 58 compactions on OpenCode and 9 on pi, the whole context was read again without any cache. At 120,000 tokens that costs about as much as 12 requests of a fresh agent (an estimate from our log).
@@ -81,6 +81,20 @@ So the flow does this:
 There is one exception. A builder in the middle of a ticket may know things that are written nowhere, for example which causes of a bug it has ruled out. The Lead may then compact it, once. It sends `/compact` and the next step as two messages, one right after the other. The agent compacts first and then goes on.
 
 Both messages must use the default way of sending. With `activeTurnBehavior: "queue"` Paseo joins messages from an agent into one, and the next step disappears into the `/compact` command. Do not send `/compact` alone and wait either: pi gives no finish notice for it, so the Lead would wait forever. We tested this with Paseo 0.22.4 on Claude Code, Codex, OpenCode and pi. Claude Code reports twice: first with the old packet, then with the real answer.
+
+## Proof before review
+
+Builders show each numbered rule of their ticket with a test or a check, and break the riskiest rule once to see its test fail. Screens are driven in a real browser before a reviewer sees them. If several tickets follow one pattern, the first one is built and reviewed alone, and its defects become rules for the rest.
+
+## Tools
+
+All three are in `flow/bin` and explain themselves with `--help`.
+
+| Tool | What it does |
+|---|---|
+| `heavy '<command>'` | Lets a test suite, build or browser start when its measured memory fits, first come first served, over all agents. Nothing to configure. `heavy --report` shows the queue |
+| `ui-check.py` | Opens routes at several widths and themes, drives controls from a small JSON file, reports pass or fail. Needs Playwright |
+| `flow-report.py <lead id>` | Requests, tokens, idle turns and review verdicts of one team task |
 
 ## Playbooks
 

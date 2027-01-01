@@ -1,0 +1,34 @@
+#!/bin/bash
+# Runs Claude Code with Code Mode on for Agent SDK hosts such as Paseo.
+# SDK sessions only take Code Mode from the env block of --settings, and the host's
+# own --settings would replace ours, so merge both into one.
+# Used by agents.providers.claude-codemode in ~/.paseo/config.json.
+set -euo pipefail
+CLAUDE=$(command -v claude || echo "$HOME/.local/bin/claude")
+JQ=$(command -v jq || echo /usr/bin/jq)
+
+# Subcommands and version probes need no Code Mode.
+case "${1-}" in
+  --version|-v|[!-]*) exec "$CLAUDE" "$@" ;;
+esac
+
+load() {
+  case "$1" in
+    "{"*|[[:space:]]*"{"*) printf '%s' "$1" ;;
+    "~/"*) cat -- "$HOME/${1#\~/}" ;;
+    *) cat -- "$1" ;;
+  esac
+}
+
+settings='{}'
+rest=()
+merge() { settings=$(load "$1" | "$JQ" -c --argjson base "$settings" '$base + .'); }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --settings) merge "${2?--settings needs a value}"; shift 2 ;;
+    --settings=*) merge "${1#--settings=}"; shift ;;
+    *) rest+=("$1"); shift ;;
+  esac
+done
+settings=$(printf '%s' "$settings" | "$JQ" -c '.env = ((.env // {}) + {CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1"})')
+exec "$CLAUDE" --settings "$settings" ${rest[@]+"${rest[@]}"}

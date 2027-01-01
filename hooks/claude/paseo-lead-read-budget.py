@@ -10,12 +10,13 @@ Every Paseo agent (root or child):
 Child agent (has `paseo.parent-agent-id`):
   - AskUserQuestion, ExitPlanMode, EnterPlanMode refused (QUESTIONS UP: send a question packet to Lead)
 
-Root agent = Lead (no `paseo.parent-agent-id` label on its ~/.paseo/agents/*/<id>.json):
+Root agent = Lead (no `paseo.parent-agent-id` label on its record in ~/.paseo/paseo.db):
   - SCOUT FIRST: on a user turn that asks to analyze/why/check/audit (and names no file),
     every read is refused until a Scout (create_agent in plan mode) has been launched for that message
-  - LEAD READ BUDGET per user turn: 8 reads, 10 files, Read with limit <= 80, no re-read, no images
+  - LEAD READ BUDGET per user turn: 8 reads, 10 files, Read with limit <= 80, no re-read; an image is one read
+  - free: skill docs, ~/.paseo/flow/*.md and the Lead's own smart-session state file
   - no reads after a send/launch in the same turn (after a send, end the turn)
-  - browser / screenshot / page-reading tools refused (UI checks are Peer work)
+  - browser tools refused (UI checks are Peer work)
   - get_agent_activity, WebFetch, NotebookRead count as reads (never poll children)
 Turn = count of user text messages in the transcript. State: ~/.claude/hooks/state/lead-read-budget/<agent>.json
 """
@@ -25,6 +26,8 @@ import json
 import os
 import re
 import sys
+
+import paseo_agent
 
 BUDGET = 8
 MAX_FILES = 10
@@ -238,14 +241,7 @@ def update_launch_input(tin, key, title=None):
     return 0
 
 
-def agent_record(agent_id):
-    for path in glob.glob(os.path.join(PASEO_HOME, "agents", "*", agent_id + ".json")):
-        try:
-            with open(path) as f:
-                return json.load(f)
-        except Exception:
-            return None
-    return None
+agent_record = paseo_agent.record
 
 
 # ---------- transcript ----------
@@ -264,6 +260,16 @@ def is_skill_doc(path):
         return False
     p = os.path.realpath(os.path.expanduser(path))
     return p.startswith(SKILL_DIRS) and not p.lower().endswith(IMAGE_EXT)
+
+
+def is_own_flow_file(path, agent_id):
+    """Lead's own state file (its ledger) and the flow playbooks: never counted, never refused."""
+    if not path or not agent_id:
+        return False
+    p = os.path.realpath(os.path.expanduser(path))
+    state = os.path.join(PASEO_HOME, "plugin-data", "smart-session", "state", agent_id + ".md")
+    flow = os.path.realpath(os.path.join(PASEO_HOME, "flow")) + os.sep
+    return p == os.path.realpath(state) or (p.startswith(flow) and p.endswith(".md"))
 
 
 COMMAND_NAME_RE = re.compile(r"<command-name>\s*/?([^<\s]*)\s*</command-name>")
@@ -534,16 +540,15 @@ def main():
     if tool == "Read":
         is_read = True
         fpath = tin.get("file_path") or ""
-        if fpath.lower().endswith(IMAGE_EXT):
-            deny(
-                "Lead never reads images, screenshots or PDFs; UI checks are Peer work."
-            )
         if is_skill_doc(fpath):
             return 0  # skill instructions and references are not repo exploration
+        if is_own_flow_file(fpath, agent_id):
+            return 0  # Write needs a prior full Read of the state file
         limit = tin.get("limit")
         max_range = ANALYSIS_MAX_RANGE if is_analysis(real_text) else MAX_RANGE
         offset = tin.get("offset", 0)
-        if not isinstance(limit, int) or limit <= 0 or limit > max_range:
+        image = fpath.lower().endswith(IMAGE_EXT)  # a screenshot is one read; it has no lines
+        if not image and (not isinstance(limit, int) or limit <= 0 or limit > max_range):
             deny(
                 "Read must set offset and limit with limit <= %d lines (got %r)."
                 % (max_range, limit)

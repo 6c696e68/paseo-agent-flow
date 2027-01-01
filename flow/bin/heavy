@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Runs memory-hungry commands so that all of them together fit in this machine's memory, across agents and projects.
+
+  heavy 'cd app && npm run check'        one argument: a shell command
+  heavy python3 tool.py --flag           several: run as they are
+  heavy --report                         memory now, what runs, and what each command was measured to need
+
+For full test suites, builds and browsers. A single test file, a type check or a dev server does not need it:
+a server never ends, and what it takes is seen as memory that is not free.
+Nothing is configured: free memory is read at each start, and the peak of every command is measured and remembered per project.
+A command runs beside others when its remembered peak fits in what is free. One never seen before is first taken for a large one,
+by what 9 in 10 of the remembered commands stay under, until it is measured; with hardly any history it runs alone.
+Exit code: that of the command; 75 no room, nothing ran: do other work, then run the same command again;
+124 ran far longer than it ever did; 137 memory ran out. In these two it was stopped with everything it had started.
+First come, first served; who comes back after 75 keeps the old place for a while.
+HEAVY_NAME: a common name for calls that differ only in their arguments; what it needed in another project is the first guess in a new one.
+HEAVY_WAIT: seconds to queue, default 240, so that waiting and a usual run fit in the 10 minutes an agent's shell gives.
+"""
+import ctypes, fcntl, glob, hashlib, json, os, re, signal, subprocess, sys, time
+
+HOME = os.environ.get('HEAVY_DIR') or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'heavy')
+HISTORY = os.path.join(HOME, 'needs.json')
+TURNS = os.path.join(HOME, 'turns.json')
+WAIT = int(os.environ.get('HEAVY_WAIT') or 240)
+KEEP_FREE = 0.15   # share of all memory that is never planned with
+MARGIN = 1.2       # a run may need this much more than the highest one remembered
+RUNS = 5           # runs remembered per command
+LIBPROC = ctypes.CDLL('/usr/lib/libproc.dylib') if sys.platform == 'darwin' else None
+ENOUGH = 10        # remembered commands needed before an unseen one is judged by them
+SETTLED = 15       # seconds without a new peak after which an unmeasured command counts as measured
+
+
+def say(text):
+    print(f'heavy: {text}', file=sys.stderr, flush=True)
+
+
+def output(*command):
+    try:
+        return subprocess.run(command, capture_output=True, text=True).stdout
+    except OSError:
+        return ''
+
+
+def memory():
+    """(total, available) in MB."""
+    if os.path.exists('/proc/meminfo'):
+        with open('/proc/meminfo') as f:
+            rows = {k: int(v.split()[0]) // 1024 for k, v in (line.split(':') for line in f)}
+        return rows['MemTotal'], rows['MemAvailable']
+    total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') // 2**20
+    free = re.search(r'free percentage: (\d+)%', output('memory_pressure', '-Q'))
+    if free:
+        return total, total * int(free[1]) // 100
+    raise SystemExit('heavy: this system does not tell its free memory')
+
+
+def critical():
+    return output('sysctl', '-n', 'kern.memorystatus_vm_pressure_level').strip() == '4'
+
+
+def footprint(pid, rss):
+    """KB that this process alone takes. Resident size counts shared memory in every process, which doubles a browser."""
+    if sys.platform == 'darwin':
+        usage = (ctypes.c_uint64 * 64)()
+        if LIBPROC.proc_pid_rusage(pid, 0, ctypes.byref(usage)) == 0:
+            return usage[9] // 1024  # ri_phys_footprint
+    return rss
+
+
+def tree(root):
+    """Every living process below root, itself included, with its memory in KB."""
+    children, size = {}, {}
+    for line in output('ps', '-axo', 'pid=,ppid=,rss=,stat=').splitlines():
+        pid, parent, rss, state = line.split()[:4]
+        children.setdefault(int(parent), []).append(int(pid))
+        if not state.startswith('Z'):
+            size[int(pid)] = int(rss)
+    found, queue = {}, [root]
+    while queue:
+        pid = queue.pop()
+        if pid in size and pid not in found:
+            found[pid] = footprint(pid, size[pid])
+        queue += children.pop(pid, [])
+    return found
+
+
+def alive(pids):
+    rows = [line.split() for line in output('ps', '-axo', 'pid=,stat=').splitlines()]
+    return {int(pid) for pid, state in rows if int(pid) in pids and not state.startswith('Z')}
+
+
+def end(root):
+    pids = set(tree(root))
+    for sig, patience in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        for pid in alive(pids):
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        limit = time.monotonic() + patience
+        while time.monotonic() < limit:
+            pids |= set(tree(root))  # what it starts while it is being stopped
+            if not alive(pids):
+                return
+            time.sleep(0.1)
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, value):
+    part = f'{path}.{os.getpid()}'
+    with open(part, 'w') as f:
+        json.dump(value, f, indent=1)
+    os.replace(part, path)
+
+
+class Gate:
+    """Short lock around the shared files. Each running command holds a lock of its own, which the system frees if it dies."""
+    def __enter__(self):
+        self.file = os.open(os.path.join(HOME, 'gate.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+
+    def __exit__(self, *_):
+        os.close(self.file)
+
+
+def held(kind):
+    """What each living command wrote in its lock file. Call inside the gate."""
+    rows = []
+    for path in glob.glob(os.path.join(HOME, f'{kind}-*.lock')):
+        try:
+            file = os.open(path, os.O_RDWR)
+        except FileNotFoundError:  # it ended just now
+            continue
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.unlink(path)  # nobody holds it: that command is gone
+        except BlockingIOError:
+            try:
+                rows.append(json.loads(os.pread(file, 4000, 0)))
+            except ValueError:
+                rows.append({'name': '?', 'need': None, 'used': 0, 'since': 0, 'pid': 0})
+        finally:
+            os.close(file)
+    return rows
+
+
+def running():
+    return held('job')
+
+
+def hold(kind, row):
+    file = os.open(os.path.join(HOME, f'{kind}-{os.getpid()}.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(file, fcntl.LOCK_EX)
+    write(file, row)
+    return file
+
+
+def release(kind, file):
+    os.unlink(os.path.join(HOME, f'{kind}-{os.getpid()}.lock'))
+    os.close(file)
+
+
+def name_of(args):
+    """The same command in another worktree, folder of temporary files or port is the same command."""
+    common = output('git', 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+    given = os.environ.get('HEAVY_NAME')
+    if given and not common:  # a folder for scratch files says nothing about the project
+        return given
+    project = os.path.basename(os.path.dirname(common)) if common else os.path.basename(os.getcwd())
+    text = re.sub(r'(?<![\w.])/(?:[^\s/\'"]+/)+', '', given or ' '.join(args))
+    return f"{project}: {re.sub(r'[0-9]{4,}', 'N', text)[:200]}"
+
+
+def remembered(history, name):
+    if name in history:
+        return history[name]
+    given = os.environ.get('HEAVY_NAME')
+    same = [past for other, past in history.items() if given and (other == given or other.endswith(f': {given}'))]
+    return {key: [max(max(past[key]) for past in same)] for key in ('mb', 's')} if same else None
+
+
+def guess(history):
+    """MB for a command never seen before. Not the largest one ever: a single huge run would make every new script wait for an empty machine."""
+    peaks = sorted(max(past['mb']) for past in history.values())
+    return int(peaks[int(len(peaks) * 0.9)] * MARGIN) if len(peaks) >= ENOUGH else None
+
+
+def write(file, job):
+    data = json.dumps(job).encode()
+    os.ftruncate(file, 0)
+    os.pwrite(file, data, 0)
+
+
+def room(need, jobs, largest):
+    """None if the command may start now, else the reason to wait."""
+    total, free = memory()
+    if critical():
+        return 'the system reports critical memory pressure'
+    if any(job['need'] is None for job in jobs):
+        return 'a command is being measured for the first time'
+    if need is None:
+        if not jobs:
+            return None
+        need = int(max(largest * MARGIN, free / 2))  # not measured yet: assume the worst seen here, and no less than half of what is free
+    # Those that run have not taken all they will need.
+    spare = free - total * KEEP_FREE - sum(max(0, job['need'] - job['used']) for job in jobs)
+    return None if need <= spare else f'needs {need} MB, {max(0, int(spare))} MB can be given'
+
+
+def turn(key, now):
+    """Since when this command queues. Call inside the gate."""
+    turns = {k: v for k, v in load(TURNS).items() if now - v['seen'] < 2 * WAIT}
+    mine = turns.setdefault(key, {'since': now})
+    mine['seen'] = now
+    save(TURNS, turns)
+    return mine['since']
+
+
+def enter(name, args):
+    limit, told, place = time.monotonic() + WAIT, False, None
+    key = hashlib.sha1(json.dumps([name, os.getcwd(), args]).encode()).hexdigest()
+    while True:
+        with Gate():
+            history, jobs = load(HISTORY), running()
+            past = remembered(history, name)
+            need = int(max(past['mb']) * MARGIN) if past else guess(history)
+            largest = max((max(old['mb']) for old in history.values()), default=0)
+            if place is None:
+                since = turn(key, time.time())
+                place = hold('wait', {'name': name, 'need': need, 'since': since, 'pid': os.getpid()})
+            reason = room(need, jobs, largest)
+            # Whoever came first goes first, else a steady flow of small commands starves a large one.
+            # Only when nothing runs and it still does not fit may the next one pass: no end of a command will make room for it.
+            ahead = [w for w in held('wait') if (w['since'], w['pid']) < (since, os.getpid())]
+            if not reason and ahead and (jobs or any(not room(w['need'], jobs, largest) for w in ahead)):
+                reason = f'{len(ahead)} came first'
+            late = reason and time.monotonic() > limit
+            if not reason or late:
+                release('wait', place)
+                turns = load(TURNS)
+                if late:
+                    turns[key] = {'since': since, 'seen': time.time()}
+                else:
+                    turns.pop(key, None)
+                save(TURNS, turns)
+            if not reason:
+                job = {'name': name, 'need': need, 'guessed': not past, 'used': 0, 'since': time.strftime('%H:%M:%S')}
+                return hold('job', job), job, past
+        text = f"{reason}; running: {', '.join(j['name'][:70] for j in jobs) or 'nothing'}"
+        if late:
+            say(f'no room after {WAIT} s, nothing ran: {text}. Your place is kept: do other work, then run the same command again.')
+            sys.exit(75)
+        if not told:
+            say(f'waiting: {text}')
+            told = True
+        time.sleep(0.3)
+
+
+def workers():
+    """Test runners start one worker per core, whatever the memory: give each core only its share of what is free."""
+    total, free = memory()
+    cores = os.cpu_count() or 2
+    return str(max(1, min(cores - 1, int(cores * (free / total) / 2))))
+
+
+def report():
+    total, free = memory()
+    with Gate():
+        jobs, history, queue = running(), load(HISTORY), held('wait')
+    print(f'{total} MB, {free} MB free, {int(total * KEEP_FREE)} MB kept free, {workers()} test workers')
+    for job in jobs:
+        print(f"runs since {job.get('since')}: {job['used']} of {job['need'] or '?'} MB | {job['name']}")
+    for row in sorted(queue, key=lambda w: w['since']):
+        print(f"waits {time.time() - row['since']:.0f} s for {row['need'] or '?'} MB | {row['name']}")
+    for name, past in sorted(history.items(), key=lambda item: -max(item[1]['mb'])):
+        print(f"{max(past['mb']):6} MB {max(past['s']):5.0f} s  {len(past['mb'])} runs | {name}")
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ('-h', '--help'):
+        print(__doc__)
+        return 0
+    command = ['/bin/sh', '-c', args[0]] if len(args) == 1 else args
+    if os.environ.get('HEAVY_HELD'):  # part of a command that was let in
+        os.execvp(command[0], command)
+    try:  # the sandbox of an agent may forbid what measuring needs
+        os.makedirs(HOME, exist_ok=True)
+        with Gate():
+            memory()
+        if not tree(os.getpid()):
+            raise OSError('processes cannot be listed')
+    except (OSError, SystemExit) as error:
+        say(f'cannot measure here ({error}); runs without waiting, with 1 test worker')
+        os.environ.update({'VITEST_MAX_WORKERS': '1', 'CARGO_BUILD_JOBS': '1', 'HEAVY_HELD': '1', **{k: os.environ[k] for k in ('VITEST_MAX_WORKERS', 'CARGO_BUILD_JOBS') if k in os.environ}})
+        os.execvp(command[0], command)
+    if args == ['--report']:
+        return report()
+    name = name_of(args)
+    file, job, past = enter(name, args)
+    env = {'VITEST_MAX_WORKERS': workers(), 'CARGO_BUILD_JOBS': workers(), **os.environ, 'HEAVY_HELD': '1'}
+    try:
+        child = subprocess.Popen(command, env=env, start_new_session=True)
+    except OSError as error:
+        say(error)
+        return 127
+    # The guard outlives this process: if the host kills it, even with -9, the pipe closes and the guard ends the command.
+    # It holds the lock too, so the memory counts as taken until then.
+    out, hold = os.pipe()
+    guard = os.fork()
+    if guard == 0:
+        os.close(hold)
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDWR)
+        for stream in (0, 1, 2):
+            os.dup2(null, stream)
+        if not os.read(out, 1):
+            end(child.pid)
+        os._exit(0)
+    os.close(out)
+    stop = []
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda n, _: stop.append(n))
+    longest = max(600, 5 * max(past['s'])) if past else 1800
+    began, peak, code, pause = time.monotonic(), 0, None, 0.05
+    rose = began
+    while code is None:
+        try:
+            code = child.wait(pause)
+            break
+        except subprocess.TimeoutExpired:
+            pause = min(0.5, pause * 1.5)
+        job['used'] = sum(tree(child.pid).values()) // 1024
+        if job['used'] > peak * 1.02:
+            rose = time.monotonic()
+        peak = max(peak, job['used'])
+        if job['guessed'] and time.monotonic() - rose > SETTLED:
+            job['need'] = int(peak * MARGIN)
+        write(file, job)
+        total, free = memory()
+        out_of_memory = critical() or free < total * KEEP_FREE / 3
+        if out_of_memory:  # only the largest one gives way
+            with Gate():
+                out_of_memory = job['used'] >= max((j['used'] for j in running()), default=0)
+        late = time.monotonic() - began > longest
+        if stop or late or out_of_memory:
+            end(child.pid)
+            child.wait()
+            code = 128 + stop[0] if stop else 137 if out_of_memory else 124
+            say(f"stopped: {'asked to' if stop else f'memory ran out, it used {peak} MB' if out_of_memory else f'over {longest:.0f} s'}")
+    seconds = time.monotonic() - began
+    os.write(hold, b'x')
+    os.waitpid(guard, 0)
+    with Gate():
+        history = load(HISTORY)
+        old = history.get(name, {'mb': [], 's': []})
+        # A failed or stopped run may have ended early, so it counts only when it took more than any before. Failing tests
+        # are a full run all the same: without this a command that always reports something would stay unmeasured and run alone.
+        known = max(old['mb'], default=0)
+        if peak and (code == 0 or peak > known and (known or 0 < code < 126 or seconds > SETTLED)):
+            history[name] = {'mb': (old['mb'] + [peak])[-RUNS:], 's': (old['s'] + [round(seconds, 1)])[-RUNS:]}
+            save(HISTORY, history)
+    release('job', file)
+    return code if code >= 0 else 128 - code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

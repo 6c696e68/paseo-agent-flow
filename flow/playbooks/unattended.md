@@ -15,7 +15,7 @@ Post the contract in one message and start. Ask only if a field cannot be filled
 - A question on intent, scope or a RISK area parks its ticket; go on with tickets that do not depend on it. Any other question: take the child's default or the safer option.
 - Append one line per decision, parked ticket and closed ticket: `time | ticket | what | why | how to undo`.
 - A ticket at 3 fix rounds is parked. Never relax accept to get past it.
-- A quota pool at 80% that resets more than 6 hours from now: finish the ticket in flight, then stop.
+- A quota pool at 95% that resets more than 6 hours from now: finish the ticket in flight, then stop.
 - Compact at every ticket boundary past the context cap.
 
 ## At the end

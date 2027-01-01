@@ -8,9 +8,9 @@ Các prompt trong [`flow/`](../flow) chính là bộ luật. Trang này giải t
 
 | Agent | Nạp | Khoảng |
 |---|---|---|
-| Mọi agent con | `core.md` | 1.700 token |
-| Lead khi làm việc nhỏ | `core.md` | 1.700 token |
-| Lead khi có đội | `core.md` và `lead.md` | 3.300 token |
+| Mọi agent con | `core.md` | 2.500 token |
+| Lead khi làm việc nhỏ | `core.md` | 2.500 token |
+| Lead khi có đội | `core.md` và `lead.md` | 5.700 token |
 | Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 430 token |
 
 Agent biết mình là ai nhờ tin nhắn đầu tiên. Nếu tin đó bắt đầu bằng `role:` hoặc `accept:` thì nó là agent con. Nếu không, nó là Lead. Cách này đúng với mọi kiểu mở phiên, kể cả khi không chọn profile.
@@ -73,7 +73,7 @@ Khi nào nên thay một agent đã chạy lâu bằng agent mới? Agent mới 
 Vì vậy quy trình làm như sau:
 
 - Ticket mới thì dùng builder mới. Chỉ gọi lại builder cũ để sửa lỗi hoặc trả lời câu hỏi.
-- Trước khi gọi lại, Lead hỏi Paseo xem ngữ cảnh của agent đó lớn cỡ nào (`get_agent_status`). Nếu vượt giới hạn thì mở agent mới kèm phần bàn giao.
+- Trước khi gọi lại, Lead hỏi Paseo xem ngữ cảnh của agent đó lớn cỡ nào (`get_agent_status`). Nếu vượt giới hạn, hoặc agent đã nghỉ hơn 50 phút nên cache không còn, thì mở agent mới kèm phần bàn giao.
 - Giữa hai ticket, Lead ghi lại trạng thái rồi nén ngữ cảnh của mình.
 
 **Sao không nén (compact) builder?** Ticket, code và phần thay đổi đều nằm trên đĩa, nên agent mới đọc được bản gốc chứ không phải bản tóm tắt. Nén cũng là cách tốn hơn: trong 58 lần nén trên OpenCode và 9 lần trên pi, toàn bộ ngữ cảnh bị đọc lại mà không dùng được cache. Với 120.000 token, chi phí đó ngang khoảng 12 lượt gọi của một agent mới (ước tính từ nhật ký của chúng tôi).
@@ -81,6 +81,20 @@ Vì vậy quy trình làm như sau:
 Có một ngoại lệ. Builder đang làm dở ticket có thể biết những điều chưa được ghi ở đâu, ví dụ nó đã loại trừ những nguyên nhân nào của một lỗi. Khi đó Lead được nén nó, một lần. Lead gửi `/compact` và bước tiếp theo thành hai tin, tin này ngay sau tin kia. Agent nén xong rồi làm tiếp.
 
 Cả hai tin phải gửi theo kiểu mặc định. Với `activeTurnBehavior: "queue"`, Paseo gộp các tin do agent gửi thành một, và bước tiếp theo bị nuốt vào lệnh `/compact`. Cũng đừng gửi riêng `/compact` rồi đợi: pi không báo xong cho lệnh này, nên Lead sẽ đợi mãi. Chúng tôi đã thử với Paseo 0.22.4 trên Claude Code, Codex, OpenCode và pi. Claude Code báo hai lần: lần đầu lặp lại gói tin cũ, lần sau mới là câu trả lời thật.
+
+## Chứng minh trước khi review
+
+Builder chứng minh từng luật được đánh số trong ticket bằng một test hoặc một lần kiểm tra, và cố ý phá luật rủi ro nhất một lần để thấy test báo lỗi. Màn hình được chạy thử trong trình duyệt thật trước khi reviewer xem. Nếu nhiều ticket theo cùng một khuôn, ticket đầu tiên được làm và review riêng, rồi các lỗi của nó thành luật cho những ticket sau.
+
+## Công cụ
+
+Cả ba nằm trong `flow/bin`, và tự giải thích khi chạy với `--help`.
+
+| Công cụ | Việc |
+|---|---|
+| `heavy '<lệnh>'` | Cho bộ test, build hoặc trình duyệt chạy khi lượng RAM đo được còn đủ, ai đến trước chạy trước, tính chung mọi agent. Không phải cấu hình gì. `heavy --report` cho xem hàng đợi |
+| `ui-check.py` | Mở các trang ở nhiều bề rộng và giao diện sáng tối, thao tác theo một file JSON nhỏ, báo đạt hay lỗi. Cần Playwright |
+| `flow-report.py <id của Lead>` | Số lượt gọi, token, lượt chạy không và kết quả review của một việc theo đội |
 
 ## Các playbook
 
