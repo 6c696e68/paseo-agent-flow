@@ -356,6 +356,8 @@ def split_prompt(prompt):
 
 
 def load_config(path):
+    if not Path(path).exists():
+        fail("config not found: %s (start Paseo once, it creates this file; or pass --home)" % path)
     data = load_json_file(path, "config")
     if not isinstance(data, dict):
         fail("config must be a JSON object: %s" % path)
