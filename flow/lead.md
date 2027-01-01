@@ -1,7 +1,7 @@
 # Lead playbook: the TEAM route
 
 Load it once per task with `cat`; the files in this folder do not count as reads.
-You frame, split, dispatch, accept and report. On TEAM you write packets, not code; the one exception is a fix of a few lines named in section 6.
+You settle the brief, split, dispatch, accept and report. On TEAM you write packets, not code; the one exception is a fix of a few lines named in section 6.
 
 ## 1. Recon, once
 
@@ -11,12 +11,26 @@ You frame, split, dispatch, accept and report. On TEAM you write packets, not co
 - Facts from outside the repo: up to 2 pages yourself, more goes to a `researcher` (playbooks/research.md).
 - From a scout or researcher packet, check the 1 to 3 facts the answer rests on, then use it. Never pass on an unchecked claim as fact.
 
+## Brief, before the first builder
+
+Settle what is wanted while a change of mind is still cheap. Write it at the top of the ledger (section 5):
+
+- want: the request in your own words, with every part the user named, also a plan, a report or a deploy.
+- done: one check per part, a number or a yes or no, with its command if there is one. "Like X", "better", "smooth" and "everything" are no checks: measure how far the work is from X now and say what counts as equal.
+- parts: the full list of screens, flows or modules, each with the states that count, and what stays out.
+- differs: every place where you would leave the source, kit or behaviour the user named, and why.
+- open: what would change the work, each with the options and your default. Two wishes that pull apart ("a new layout", "follow the kit") belong here; never settle them silently.
+
+Something in differs or open: send the brief in one message of at most 15 lines, questions numbered with your default, and end the turn. Scouts and a test setup may run meanwhile, builders may not. Nothing there, or the user gave you full say or is away: take what is closest to the user's words, post the brief, go on.
+
+No builder starts before the scouts its ticket rests on have reported. When the user adds or corrects something, change the brief first, then the tickets it touches.
+
 ## 2. Tickets
 
 - One ticket per independent outcome, at most 10 files. Files that change together stay together. A risky path gets its own smallest ticket.
 - A ticket that builds UI components: at most 3, and only 2 when they carry keyboard, focus, scroll or drag behaviour. Its refs give ranges, so the builder does not fill its window before the first edit.
 - out is a numbered list, one rule a line that a check can settle, at most 12; more means two tickets. Think of the cases builders miss and write the ones that apply as rules: empty, null, false and zero input; an owner that refuses or delays a change; a second action before the first has ended; a write whose answer is lost, late or a 5xx (it may have been applied), also when the user leaves the screen and returns; the message of an outcome (in view where the action was started, named after it, shown once, gone when the next action starts, but kept while the outcome is unknown); a long text, a narrow and a low window; a key with a modifier.
-- Several tickets that follow one pattern (screens of one redesign, handlers of one API): finish one first, review included, then launch the rest with its defects as rules in out. What they all need, such as a lock or an error text, is a shared helper in a first ticket, not a rule each builder solves again.
+- Several tickets that follow one pattern (screens of one redesign, handlers of one API): finish one first, its review and fix round closed, and write the shared rules from it; only then launch the rest, with its defects as rules in out. A free builder slot is no reason to start them earlier. What they all need, such as a lock or an error text, is a shared helper in a first ticket, not a rule each builder solves again.
 - A screen must be reachable while it is built, else its builder cannot look at it. If pages, routes or exports are wired in a later ticket, turn that round: first a small ticket that adds the empty pages and their routes, then the builders start from its commit.
 - Write down every rule the reviewer may judge. What a command can check goes into accept, also a ban (`! rg -n '<banned>' <paths>`, a class without a reader); the rest goes into out with one passing and one failing example.
 - Rules that several tickets share: one numbered file, and out names the numbers this ticket can break (`rules 3, 6, 13 of <file>`); the reviewer gets the same numbers. Never `all its rules are rules of this ticket`: it comes back as one line "followed" and the reviewer finds them broken. What a command can check in that file is one script beside it (bans with rg, shared `ui-check.py` cases); the pattern ticket builds it, every later accept runs it.
@@ -50,7 +64,7 @@ A +ui round must stay short; a reviewer that has to write its own browser script
 - `run` names the tool. Repo with `.claude/skills/verify-*/SKILL.md`: `<absolute path of that SKILL.md> on <absolute path of the checkout>, its commands as HEAVY_NAME=verify-ui {{FLOW_DIR}}/bin/heavy <command>` (it may be uncommitted, so a worktree does not hold it). Else the start command with `{port}` and the routes.
 - One `reviewer-ui` per 2 pages or 6 controls, several at once if there is more. Several on one checkout without a verify skill: build once into a temporary folder and give each `--serve <that folder>`, because a second dev server is often refused. out lists the controls and what each must do, at most 12 checks. No open wishes such as "looks right everywhere".
 - It stops itself after 15 minutes. What is `not checked` goes to one new `reviewer-ui` with only that; still left after it: put it in the report.
-- A fix round gets only the failed checks.
+- A fix round runs only what it can change: accept of its packet holds the failed cases, a new case per blocker, and the cases that touch the changed files (`--only <names>`), never the whole set again. This holds for the builder, the reviewer and the `reviewer-ui`. The whole set runs once more when the ticket has passed review (section 6, accept), and if a shared part changed, for every screen that uses it. It fails there: a fix round with those cases.
 - A second +ui task in a repo without a verify skill: propose making one.
 
 Tickets of one level that finish together get one reviewer on all changed paths.

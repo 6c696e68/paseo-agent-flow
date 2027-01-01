@@ -10,7 +10,7 @@ The prompts in [`flow/`](../flow) are the rules themselves. This page explains t
 |---|---|---|
 | Any child | `core.md` | 2,500 tokens |
 | Lead on a small job | `core.md` | 2,500 tokens |
-| Lead with a team | `core.md` and `lead.md` | 5,700 tokens |
+| Lead with a team | `core.md` and `lead.md` | 6,400 tokens |
 | Lead in a rare case | plus one playbook | 170 to 430 tokens each |
 
 An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.

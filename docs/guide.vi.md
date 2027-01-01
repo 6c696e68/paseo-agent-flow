@@ -10,7 +10,7 @@ Các prompt trong [`flow/`](../flow) chính là bộ luật. Trang này giải t
 |---|---|---|
 | Mọi agent con | `core.md` | 2.500 token |
 | Lead khi làm việc nhỏ | `core.md` | 2.500 token |
-| Lead khi có đội | `core.md` và `lead.md` | 5.700 token |
+| Lead khi có đội | `core.md` và `lead.md` | 6.400 token |
 | Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 430 token |
 
 Agent biết mình là ai nhờ tin nhắn đầu tiên. Nếu tin đó bắt đầu bằng `role:` hoặc `accept:` thì nó là agent con. Nếu không, nó là Lead. Cách này đúng với mọi kiểu mở phiên, kể cả khi không chọn profile.
