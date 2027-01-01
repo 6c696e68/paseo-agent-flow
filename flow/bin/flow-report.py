@@ -67,7 +67,8 @@ def role(a):
 
 
 def transcript(a):
-    sid = (a.get("runtimeInfo") or {}).get("sessionId")
+    # runtimeInfo loses the id while a turn starts; persistence keeps it
+    sid = (a.get("runtimeInfo") or {}).get("sessionId") or (a.get("persistence") or {}).get("sessionId")
     if not sid or not str(a.get("provider", "")).startswith("claude"):
         return None
     hits = glob.glob(os.path.join(HOME, ".claude", "projects", "*", glob.escape(sid) + ".jsonl"))
@@ -158,6 +159,22 @@ def minutes(a):
         return None
 
 
+def recheck(a):
+    """A new reviewer that judges a fix round is no first review. The title may not say so, its packet does."""
+    if re.search(r"\bfix(?:es)? ?\d|\bfix round|\bre-?check|\bre-?review", a.get("title") or "", re.I):
+        return True
+    p = transcript(a)
+    if not p:
+        return False
+    with open(p) as h:
+        for line in h:
+            d = json.loads(line)
+            if d.get("type") == "user" and not d.get("isMeta"):
+                text = json.dumps(d.get("message"), ensure_ascii=False)
+                return bool(re.search(r"goal: (?:fix round|re-?check)|old blockers|judge only the(?:se)? (?:old )?blockers", text, re.I))
+    return False
+
+
 def report(lead, all_agents, until):
     path = transcript(lead)
     if not path:
@@ -182,7 +199,7 @@ def report(lead, all_agents, until):
     for aid, status in notices:
         a = known.get(aid)
         if a and role(a) in ("reviewer", "reviewer-strict", "reviewer-ui"):
-            first.setdefault(aid, (role(a), status, a.get("title") or ""))
+            first.setdefault(aid, (role(a), status, a.get("title") or "", recheck(a)))
             rounds[aid] += status == "defect"
     return {"id": lead["id"], "title": lead.get("title"), "created": lead["createdAt"], "until": until, "lead": r,
             "claude_children": {k: dict(v) for k, v in by.items()}, "other_children": other,
@@ -242,12 +259,12 @@ def main():
     for c in x["other_children"]:
         print("  %-12s %6s min  %-22s %s" % (c["role"], c["minutes"], c["tokens"] or "-", (c["title"] or "")[:60]))
     print("\nReview: role | first verdict | defect verdicts | title")
-    for aid, (kind, status, title) in x["first_verdict"].items():
-        print("  %-16s %-8s %d  %s" % (kind, status, x["defects"][aid], title[:60]))
+    for aid, (kind, status, title, again) in x["first_verdict"].items():
+        print("  %-16s %-8s %d  %s%s" % (kind, status, x["defects"][aid], "(recheck) " if again else "", title[:60]))
     for ui in (False, True):
-        seen = [s for k, s, _ in x["first_verdict"].values() if (k == "reviewer-ui") == ui]
+        seen = [s for k, s, _, again in x["first_verdict"].values() if (k == "reviewer-ui") == ui and not again]
         print("%s reviews passed at once: %d of %d" % ("Screen" if ui else "Code", seen.count("done"), len(seen)))
-    print("Packets without a status: %d; no room: %d" % (sum(s == "?" for _, s, _ in x["first_verdict"].values()), x["no_room"]))
+    print("Packets without a status: %d; no room: %d" % (sum(s == "?" for _, s, _, _ in x["first_verdict"].values()), x["no_room"]))
 
 
 if __name__ == "__main__":

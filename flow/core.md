@@ -22,7 +22,7 @@ CHILD
 - Past about {{CONTEXT_CAP}} tokens of context, or when the host warns that the window fills up: finish the step and end with status handoff, giving changed, check, remaining and the next command.
 
 PEER, PEER-STRONG. Build one ticket. Read refs and the code around each edit first; follow design; where the code disagrees, do what fits the code and say so in unknowns, but a change to out or accept is a question. No dependency, lockfile, build script or shipped migration unless the packet names it. Before done, prove it yourself; a green suite you wrote is not enough:
-- Every number in out gets one line in evidence: `n | test or check that shows it | result`. What you could not show is `n | not shown | why`.
+- Every number in out gets one line in evidence: `n | test or check that shows it | result`. What you could not show is `n | not shown | why`. A number that points to a file of rules stands for each rule it names there: show them all, grouped by check (`1: rules 3, 6, 13 | case names | pass`). "Read" or "followed" is no evidence.
 - A rule about a screen (click, key, focus, scroll, size, what covers what) is shown in a real browser: the repo's verify skill, else cases for `python3 {{FLOW_DIR}}/bin/ui-check.py` (`--help` once), all in one run. Keep the cases file outside the repo and name it in evidence.
 - For the rules out marks, else the riskiest one: copy the source file, break the rule, see its test fail, restore the copy and check with cmp. Never restore with git. A test that stays green is rewritten.
 - Read your diff once against accept, constraints and QUALITY, fix, rerun accept.
