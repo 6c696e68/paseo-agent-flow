@@ -34,7 +34,7 @@ def run_tool(*arguments):
     os.environ.get("UI_BROWSER") == "1", "browser suite: set UI_BROWSER=1 to run"
 )
 class Browser(unittest.TestCase):
-    def test_cases_report_57_cases_and_no_wrong(self):
+    def test_cases_report_81_cases_and_no_wrong(self):
         with tempfile.TemporaryDirectory() as out:
             run = run_tool(
                 "--serve",
@@ -70,7 +70,7 @@ class Browser(unittest.TestCase):
                     failures.append(f"WRONG  {name:40} {verdict:7} {seen[:150]}")
             print(f"{len(verdicts)} cases, {len(failures)} wrong")
             self.assertEqual(failures, [])
-            self.assertEqual(len(verdicts), 57)
+            self.assertEqual(len(verdicts), 81)
 
     def test_a_sweep_of_two_pages_makes_one_sheet(self):
         with (

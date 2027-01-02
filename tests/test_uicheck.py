@@ -1139,6 +1139,24 @@ class OneControl(unittest.TestCase):
         )
         self.assertEqual(page.calls, [])
 
+    def test_whole_counts_a_layer_that_paints_with_pointer_events_none(self):
+        for part in (
+            "getComputedStyle(layer).pointerEvents !== 'none'",
+            "layer.style.setProperty('pointer-events', 'auto', 'important')",
+            "parseFloat(getComputedStyle(up).opacity)",
+            "/^(IMG|CANVAS|VIDEO|SVG)$/i.test(layer.tagName)",
+            "try {",
+            "} finally {",
+        ):
+            self.assertIn(part, ui.WHOLE_JS)
+
+    def test_help_says_inert_is_counted_and_a_no_click_layer_that_paints_is_seen(self):
+        self.assertRegex(ui.__doc__, r"(?m)^.*disabled counts inert.*$")
+        self.assertRegex(
+            ui.__doc__,
+            r"(?m)^.*whole counts a layer that paints even when it takes no clicks.*$",
+        )
+
     def test_the_page_is_asked_about_labels_the_same_way_for_a_click_and_for_whole(
         self,
     ):
@@ -1168,6 +1186,7 @@ class Acts:
         focused=True,
         box=None,
         fails=None,
+        inert=False,
     ):
         self.found, self.shown, self.visible, self.disabled, self.text = (
             found,
@@ -1176,6 +1195,7 @@ class Acts:
             disabled,
             text,
         )
+        self.inert = inert
         self.attrs, self.focused, self.box, self.fails, self.did = (
             attrs or {},
             focused,
@@ -1222,11 +1242,11 @@ class Acts:
     first = property(lambda self: self)
 
     def evaluate(self, script):
-        return (
-            self.focused
-            if script == "e => e === document.activeElement"
-            else '<input id="amount">'
-        )
+        if script == "e => e === document.activeElement":
+            return self.focused
+        if script == ui.INERT_JS:
+            return self.inert
+        return '<input id="amount">'
 
 
 class Waits(unittest.TestCase):
@@ -1388,6 +1408,24 @@ class EveryExpectation(Waits):
         self.assertEqual(
             ui.expect(Acts(disabled=True), "#send", "enabled"), (False, "disabled")
         )
+
+    def test_disabled_counts_inert_on_the_control_or_above_it(self):
+        self.assertEqual(
+            ui.expect(Acts(disabled=False, inert=True), "#send", "disabled"),
+            (True, "disabled"),
+        )
+        self.assertEqual(
+            ui.expect(Acts(disabled=False, inert=True), "#send", "enabled"),
+            (False, "disabled"),
+        )
+        self.assertEqual(
+            ui.expect(Acts(disabled=False, inert=False), "#send", "enabled"),
+            (True, "enabled"),
+        )
+
+    def test_inert_is_looked_for_through_parents_and_shadow_hosts(self):
+        self.assertIn("node.parentNode || node.host", ui.INERT_JS)
+        self.assertIn("hasAttribute('inert')", ui.INERT_JS)
 
     def test_focused_prints_the_element_that_has_the_focus(self):
         self.assertEqual(

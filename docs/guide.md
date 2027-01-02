@@ -134,9 +134,11 @@ An install made before the marker file existed: `apply` and `full` stop when the
 
 From then on, `safe-backup` removes the folders in it named `YYYYMMDD-HHMMSS` (with or without a tag) after 7 days.
 
-The installer's own backups are now named `install-<date>-<time>` and are never removed by `safe-backup`. On the first run the installer renames the backup its last install recorded. Older installer backups with a bare date name are not renamed: rename the ones you want to keep to `install-<their name>` yourself.
+The installer's own backups are now named `install-<date>-<time>` and are never removed by `safe-backup`. On the first run the installer renames the backups of earlier installs that it can recognise: the one its last install recorded, every `<date>-<time>-1` folder with the folder of the same second, and a folder made up to 10 seconds after one of those, each only if it holds the config file. `full --dry-run` lists them. A lone folder with a bare date name that none of these reaches keeps its name: rename it to `install-<its name>` yourself if you want to keep it.
 
-`uninstall` keeps the backup folder, its marker and the backups; when the folder is gone it makes it again with the marker.
+`uninstall` keeps the backup folder, its marker and the backups; when the folder is gone it makes it again with the marker, and says so when the folder was used before, because that can mean a disk that is not mounted.
+
+The installer stops before it writes anything when the backup folder lies on a disk that is not mounted (a mount point of `/etc/fstab`, or a folder below `/Volumes`, `/media/<user>` or `/run/media/<user>`), and when the backup folder is the flow folder or lies inside it: choose another with `--backup-dir`.
 
 `--dry-run` works with `full` only; with another command the installer stops and changes nothing.
 

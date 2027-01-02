@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import install
 
@@ -1378,6 +1379,291 @@ class BackupRootTests(InstallerTestBase):
                 self.assertEqual(len([p for p in self.backups.iterdir() if p.name not in listing]), 1)
                 self.assertTrue(set(listing) <= {p.name for p in self.backups.iterdir()})
                 self.assertTrue(outside.is_dir() or case != "outside")
+
+
+class EarlierBackupTests(InstallerTestBase):
+    """Backups of earlier installs that the manifest does not name."""
+
+    def folder(self, name, with_config=True):
+        folder = self.backups / name
+        target = folder / str(self.config_path if with_config else self.home / "other").lstrip("/")
+        target.parent.mkdir(parents=True)
+        target.write_text("{}", encoding="utf-8")
+        return folder
+
+    def installed(self, manifest_backup=None):
+        """An installed flow over an empty root, its manifest naming this folder of the root."""
+        self.write_json(self.config_path, {})
+        self.run_install("apply")
+        shutil.rmtree(self.backups)
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        manifest_path = self.home / "flow" / "install.json"
+        manifest = self.read_json(manifest_path)
+        manifest["backup"] = str(self.backups / (manifest_backup or "install-19990101-000000"))
+        self.write_json(manifest_path, manifest)
+
+    def names(self):
+        return sorted(p.name for p in self.backups.iterdir() if p.name != ".safe-backup")
+
+    def check(self, renamed, kept, command="apply"):
+        tool = self.root / "prune-tool"
+        tool.write_bytes((self.home / "flow" / "bin" / "safe-backup").read_bytes())
+        (self.home / "flow" / "lead.md").unlink(missing_ok=True)  # so that apply has work
+        self.run_install(command)
+        names = self.names()
+        for name in renamed:
+            self.assertIn("install-" + name, names)
+            self.assertNotIn(name, names)
+        for name in kept:
+            self.assertIn(name, names)
+            self.assertNotIn("install-" + name, names)
+        subprocess.run([sys.executable, str(tool), "--prune"], check=True, capture_output=True, timeout=30,
+                       env={k: v for k, v in os.environ.items() if not k.startswith("SAFE_BACKUP_")})
+        for name in renamed:
+            self.assertIn("install-" + name, self.names())
+
+    def test_the_second_backup_of_a_run_is_renamed_after_the_first_was(self):
+        self.installed("install-20200601-000000")
+        (self.backups / "install-20200101-100000").mkdir()
+        self.folder("20200101-100000-1")
+        self.check(["20200101-100000-1"], [])
+
+    def test_both_backups_of_two_earlier_runs_are_renamed_and_survive_prune(self):
+        names = ["20200101-100000", "20200101-100000-1", "20200201-100000", "20200201-100000-1"]
+        for command in ("apply", "full", "uninstall"):
+            with self.subTest(command):
+                self.backups = self.root / ("backups-" + command)
+                self.home = self.root / ("home-" + command)
+                self.home.mkdir()
+                self.installed(names[2])
+                for name in names:
+                    self.folder(name)
+                self.check(names, [], command)
+
+    def test_a_folder_up_to_ten_seconds_after_a_renamed_one_is_renamed(self):
+        for anchor in ("named", "install folder"):
+            with self.subTest(anchor):
+                self.backups = self.root / ("backups " + anchor)
+                self.home = self.root / ("home " + anchor)
+                self.home.mkdir()
+                if anchor == "named":
+                    self.installed("20200101-100000")
+                    self.folder("20200101-100000")
+                else:
+                    self.installed()
+                    (self.backups / "install-20200101-100000").mkdir()
+                inside = ["20200101-100001", "20200101-100010"]
+                outside = ["20200101-095959", "20200101-100011"]
+                for name in inside + outside:
+                    self.folder(name)
+                self.check(inside, outside)
+
+    def test_ten_seconds_counts_across_a_day_and_a_name_that_is_no_date_is_kept(self):
+        self.installed()
+        (self.backups / "install-20200101-235955").mkdir()
+        self.folder("20200102-000003")
+        self.folder("99999999-999999")
+        self.check(["20200102-000003"], ["99999999-999999"])
+
+    def test_folders_that_are_no_backup_of_the_config_keep_their_names(self):
+        self.installed()
+        self.folder("20200101-100000-1", with_config=False)
+        self.folder("20200101-100000")
+        self.folder("20200201-100000-2", with_config=False)
+        target = self.root / "elsewhere"
+        self.folder("20200301-100000-1").rename(target)
+        (self.backups / "20200301-100000-1").symlink_to(target)
+        before = self.names()
+        (self.home / "flow" / "lead.md").unlink()
+        self.assertNotIn("renamed", self.run_install("apply").stdout)
+        self.assertTrue(set(before) <= set(self.names()))
+
+    def test_a_taken_name_is_left_as_it_is(self):
+        self.installed()
+        self.folder("20200101-100000-1")
+        (self.backups / "install-20200101-100000-1").mkdir()
+        before = self.names()
+        (self.home / "flow" / "lead.md").unlink()
+        self.assertNotIn("renamed", self.run_install("apply").stdout)
+        self.assertTrue(set(before) <= set(self.names()))
+
+    def test_a_folder_that_cannot_be_read_keeps_its_name_and_the_install_goes_on(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        self.installed()
+        folder = self.folder("20200101-100000-1")
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        (self.home / "flow" / "lead.md").unlink()
+        self.assertNotIn("renamed", self.run_install("apply").stdout)
+        self.assertIn(folder.name, self.names())
+
+    def test_dry_run_prints_every_rename_and_does_none(self):
+        self.installed()
+        names = ["20200101-100000", "20200101-100000-1"]
+        for name in names:
+            self.folder(name)
+        before = self.snapshot()
+        for command, extra in (("plan", ()), ("full", ("--dry-run",))):
+            out = self.run_install(command, *extra).stdout
+            for name in names:
+                self.assertIn("earlier backup %s: rename to %s"
+                              % (self.backups / name, self.backups / ("install-" + name)), out)
+        self.assertEqual(self.snapshot(), before)
+
+
+class BackupRootStopTests(InstallerTestBase):
+    def fstab(self, text):
+        path = self.root / "fstab"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def plan(self, root, fstab, mounted=()):
+        return install.plan_backup_root(Path(root), ismount=lambda p: str(p) in mounted, fstab=fstab)
+
+    def test_media_disks_that_are_not_mounted_stop(self):
+        for disk in ("/media/ann/disk", "/run/media/ann/disk"):
+            for root in (disk, disk + "/b"):
+                with self.subTest(root):
+                    with self.assertRaisesRegex(install.InstallError, "%s is not mounted" % disk):
+                        self.plan(root, self.root / "none")
+                    self.assertEqual(self.plan(root, self.root / "none", mounted=(disk,)), "create")
+
+    def test_a_disk_mounted_right_below_media_goes_on(self):
+        self.assertEqual(self.plan("/media/data/backups/x", self.root / "none", mounted=("/media/data",)), "create")
+
+    def test_an_fstab_mount_point_that_is_not_mounted_stops(self):
+        point = self.root / "mnt" / "disk"
+        table = self.fstab("UUID=x %s ext4 defaults 0 2\n" % point)
+        for root in (point, point / "backups"):
+            with self.subTest(root):
+                with self.assertRaisesRegex(install.InstallError, "%s is not mounted" % point):
+                    self.plan(root, table)
+                self.assertEqual(self.plan(root, table, mounted=(str(point),)), "create")
+        self.assertEqual(self.plan(self.root / "mnt" / "disk-2", table), "create")
+
+    def test_fstab_and_root_are_compared_after_links(self):
+        (self.root / "real" / "disk").mkdir(parents=True)
+        (self.root / "mnt").symlink_to(self.root / "real")
+        table = self.fstab("UUID=x %s ext4 defaults 0 2\n" % (self.root / "mnt" / "disk"))
+        with self.assertRaisesRegex(install.InstallError, "is not mounted"):
+            self.plan(self.root / "real" / "disk" / "b", table)
+
+    def test_a_blank_written_in_octal_is_read(self):
+        table = self.fstab("UUID=x %s/my\\040disk ext4 defaults 0 2\n" % self.root)
+        with self.assertRaisesRegex(install.InstallError, "my disk is not mounted"):
+            self.plan(self.root / "my disk" / "b", table)
+
+    def test_lines_that_name_no_mount_point_are_skipped(self):
+        root = self.root / "b"
+        table = self.fstab("# UUID=x %s ext4\n\n%s\n/dev/a none swap sw 0 0\n/dev/b swap swap sw 0 0\n"
+                           "UUID=x / ext4 defaults 0 1\n" % (root, root))
+        self.assertEqual(self.plan(root, table), "create")
+
+    def test_an_fstab_that_is_absent_or_unreadable_goes_on_silently(self):
+        for table in (self.root / "absent", self.root):  # a folder cannot be read as a file
+            with self.subTest(table):
+                self.assertEqual(self.plan(self.root / "b", table), "create")
+
+    def test_a_mount_the_kernel_lists_counts_as_mounted(self):
+        folder = self.root / "bound"
+        folder.mkdir()
+        table = self.fstab("/srv %s none rw 0 0\n" % folder)
+        with mock.patch.object(install, "MOUNTS", str(table)):
+            self.assertTrue(install.is_mounted(str(folder)))
+        with mock.patch.object(install, "MOUNTS", str(self.root / "absent")):
+            self.assertFalse(install.is_mounted(str(folder)))
+
+    def run_with_fstab(self, table, command, *extra):
+        code = "import sys, install; install.FSTAB = sys.argv[1]; sys.exit(install.main(sys.argv[2:]))"
+        return subprocess.run(
+            [sys.executable, "-c", code, str(table), command, "--home", str(self.home), "--user-home",
+             str(self.user_home), "--backup-dir", str(self.backups), "--no-reload", *extra],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+
+    def test_every_command_stops_before_any_write_when_the_disk_is_not_mounted(self):
+        self.write_json(self.config_path, {})
+        self.run_install("full")
+        point = self.root / "mnt" / "disk"
+        table = self.fstab("UUID=x %s ext4 defaults 0 2\n" % point)
+        self.backups = point / "backups"
+        before = self.snapshot()
+        for command, extra in (("apply", ()), ("full", ()), ("full", ("--dry-run",)), ("uninstall", ())):
+            with self.subTest(command=command, extra=extra):
+                proc = self.run_with_fstab(table, command, *extra)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("%s is not mounted" % point, proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(point.exists())
+
+    def check_flow_root_stops(self, *roots):
+        for root in roots:
+            self.backups = root
+            before = self.snapshot()
+            for command, extra in (("apply", ()), ("full", ()), ("full", ("--dry-run",)), ("uninstall", ())):
+                if command == "uninstall" and not (self.home / "flow").exists():
+                    continue
+                with self.subTest(root=root, command=command, extra=extra):
+                    proc = self.run_install(command, *extra, check=False)
+                    self.assertEqual(proc.returncode, 1, proc.stdout)
+                    self.assertIn("the backup root %s is the flow folder %s or lies inside it"
+                                  % (root.resolve(), self.home / "flow"), proc.stderr)
+                    self.assertIn("--backup-dir", proc.stderr)
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_a_root_in_the_flow_folder_stops_before_any_write(self):
+        self.write_json(self.config_path, {})
+        flow = self.home / "flow"
+        self.check_flow_root_stops(flow, flow / "backups")
+        self.assertFalse(flow.exists())
+        self.backups = self.root / "backups"
+        self.run_install("apply")
+        link = self.root / "link"
+        link.symlink_to(flow / "bin")
+        self.check_flow_root_stops(flow, flow / "backups", link)
+
+    def test_a_sibling_of_the_flow_folder_goes_on(self):
+        self.write_json(self.config_path, {})
+        self.backups = self.home / "flow-backups"
+        self.run_install("full")
+        self.run_install("uninstall")
+
+    def test_another_spelling_of_the_flow_folder_stops_on_a_disk_that_ignores_case(self):
+        self.write_json(self.config_path, {})
+        if not (self.home / "CONFIG.JSON").exists():
+            self.skipTest("this disk keeps case apart")
+        spelled = self.home / "Flow" / "backups"
+        for installed in (False, True):
+            if installed:
+                self.backups = self.root / "backups"
+                self.run_install("apply")
+            before = self.snapshot()
+            self.backups = spelled
+            proc = self.run_install("apply", check=False)
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertIn("or lies inside it", proc.stderr)
+            if installed:
+                self.assertFalse(spelled.exists())
+            else:
+                self.assertFalse((self.home / "flow").exists())
+
+    def test_a_root_that_was_used_before_and_is_gone_is_created_with_a_note(self):
+        note = "this folder was used before and is gone, perhaps a disk that is not mounted"
+        for command in ("apply", "full", "uninstall"):
+            with self.subTest(command):
+                self.write_json(self.config_path, {})
+                self.backups = self.root / command
+                self.assertNotIn(note, self.run_install("apply").stdout)
+                shutil.rmtree(self.backups)
+                if command != "uninstall":
+                    for dry, extra in (("plan", ()), ("full", ("--dry-run",))):
+                        self.assertIn(note, self.run_install(dry, *extra).stdout)
+                    self.assertFalse(self.backups.exists())
+                self.assertIn(note, self.run_install(command).stdout)
+                self.assertTrue((self.backups / ".safe-backup").is_file())
+                if command != "uninstall":
+                    self.run_install("uninstall")
 
 
 class UserHomeTests(InstallerTestBase):

@@ -7,6 +7,7 @@ All writes are computed and validated first, backed up, then applied.
 
 import argparse
 import copy
+import datetime
 import hashlib
 import json
 import os
@@ -35,6 +36,9 @@ DEFAULT_CONTEXT_CAP = 120000
 DEFAULT_BACKUP_DIR = "~/.local/share/agent-safety-backups"
 BACKUP_MARKER = ".safe-backup"
 INSTALL_PREFIX = "install-"  # safe-backup removes only folders that start with a date
+DATED_NAME = r"(\d{8}-\d{6})(-\d+)?"  # a backup folder: stamp, then the number within that second
+FSTAB = "/etc/fstab"
+MOUNTS = "/proc/self/mounts"  # Linux only
 MODEL_FIELDS = ("provider", "model", "modeId", "thinkingOptionId", "options")
 CLAUDE_MATCHER = (
     r"^(Read|AskUserQuestion|ExitPlanMode|EnterPlanMode|Bash|Grep|Agent|Task|"
@@ -202,18 +206,84 @@ def backup_sources(backup_root, sources):
         fail("backup failed: %s" % exc)
 
 
-def plan_backup_root(root, ismount=os.path.ismount, take_content=False):
+def mount_points(table):
+    """The mount points a table in fstab format names; none when it cannot be read."""
+    try:
+        data = Path(table).read_bytes()
+    except OSError:
+        return []
+    points = []
+    for line in data.splitlines():
+        fields = line.split()
+        if len(fields) < 2 or fields[0].startswith(b"#"):
+            continue
+        # blanks in a path are written as octal, for example \040
+        point = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8) & 0xFF]), fields[1])
+        if point.startswith(b"/"):  # not "none" or "swap"
+            points.append(os.fsdecode(point))
+    return points
+
+
+def is_mounted(path):
+    # ismount alone misses a folder bound onto the same disk
+    return os.path.ismount(path) or str(path) in mount_points(MOUNTS)
+
+
+def lies_in_folder(root, folder):
+    """Whether root is folder or lies inside it, also through links or another spelling of its name."""
+    folder_exists = folder.exists()
+    # the installer needs config.json beside the folder, so this tells a disk that ignores case
+    ignores_case = (folder.parent / "CONFIG.JSON").exists()
+    for path in (root, *root.parents):
+        if path == folder:
+            return True
+        if folder_exists:
+            if path.exists() and os.path.samefile(path, folder):
+                return True
+        elif (
+            ignores_case
+            and path.name.casefold() == folder.name.casefold()
+            and path.parent.exists()
+            and os.path.samefile(path.parent, folder.parent)
+        ):
+            return True
+    return False
+
+
+def stop_if_not_mounted(root, ismount, fstab):
+    parts = root.parts
+    disk = None
+    if len(parts) > 2 and parts[1] == "Volumes":
+        disk = Path(*parts[:3])
+    else:
+        depth = 2 if parts[1:2] == ("media",) else 3 if parts[1:3] == ("run", "media") else 0
+        # <media>/<user>/<name>; a disk mounted right below <media> is no user folder
+        if depth and len(parts) > depth + 1 and not ismount(str(Path(*parts[: depth + 1]))):
+            disk = Path(*parts[: depth + 2])
+    if disk and not ismount(str(disk)):
+        fail("the backup root %s is not there: %s is not mounted" % (root, disk))
+    resolved = Path(os.path.realpath(root))
+    for point in mount_points(fstab):
+        target = Path(os.path.realpath(point))
+        if target == Path(os.sep) or (target != resolved and target not in resolved.parents):
+            continue
+        if not ismount(str(target)):
+            fail("the backup root %s is not there: %s is not mounted" % (root, point))
+
+
+def plan_backup_root(root, ismount=is_mounted, take_content=False, fstab=None, flow_dir=None):
     """What makes root a backup root: "create", "mark" or None. Stops on what it may not take.
 
     take_content: a folder with content and no marker is used unmarked instead of stopping.
     """
-    parts = root.parts
-    if len(parts) > 2 and parts[1] == "Volumes":
-        volume = os.path.join(os.sep, *parts[1:3])
-        if not ismount(volume):
-            fail("the backup root %s is not there: %s is not mounted" % (root, volume))
+    stop_if_not_mounted(root, ismount, FSTAB if fstab is None else fstab)
     marker = root / BACKUP_MARKER
     try:
+        if flow_dir is not None and lies_in_folder(Path(os.path.realpath(root)), Path(flow_dir)):
+            fail(
+                "the backup root %s is the flow folder %s or lies inside it; "
+                "choose another with --backup-dir" % (root, flow_dir)
+            )
         if not root.exists():
             return "create"
         if not root.is_dir():
@@ -234,6 +304,14 @@ def plan_backup_root(root, ismount=os.path.ismount, take_content=False):
     return "mark"
 
 
+def describe_backup_root(root, action, earlier_backup):
+    """The line that tells what happens to the root; earlier_backup as the old manifest has it."""
+    line = "backup root %s: %s %s" % (root, "create with" if action == "create" else "add", BACKUP_MARKER)
+    if action == "create" and isinstance(earlier_backup, str) and Path(earlier_backup).parent == root:
+        line += " (this folder was used before and is gone, perhaps a disk that is not mounted)"
+    return line
+
+
 def make_backup_root(root, action):
     try:
         if action == "create":
@@ -246,17 +324,61 @@ def make_backup_root(root, action):
         fail("cannot create the backup root %s: %s" % (root, exc.strerror or exc))
 
 
-def plan_backup_rename(root, value):
-    """(old, new) path of the backup of an earlier install that safe-backup would remove, else None."""
-    if not isinstance(value, str):
+def holds_file(folder, path):
+    """Whether the backup folder holds a copy of the file at this absolute path."""
+    try:
+        return (folder / str(path).lstrip("/")).is_file()
+    except OSError as exc:
+        sys.stderr.write("warning: cannot read %s, it keeps its name: %s\n" % (folder, exc.strerror or exc))
+        return False
+
+
+def stamp_time(stamp):
+    try:
+        return datetime.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+    except ValueError:  # digits that are no date
         return None
-    old = Path(value)
-    if old.parent != root or not re.fullmatch(r"\d{8}-\d{6}(-\d+)?", old.name):
-        return None
-    new = root / (INSTALL_PREFIX + old.name)
-    if old.is_symlink() or not old.is_dir() or os.path.lexists(new):
-        return None
-    return old, new
+
+
+def plan_backup_renames(root, value, config_path):
+    """(old, new) paths of the backups of earlier installs that safe-backup would remove.
+
+    value is the backup the old manifest names. It may name only one of the folders an
+    install made, so the others are told by their name and the config file they hold.
+    """
+    try:
+        entries = list(root.iterdir()) if root.is_dir() else []
+        folders = {p.name: p for p in entries if p.is_dir() and not p.is_symlink()}
+    except OSError as exc:
+        fail("cannot read the backup root %s: %s" % (root, exc.strerror or exc))
+    dated = {}
+    for name, folder in folders.items():
+        match = re.fullmatch(DATED_NAME, name)
+        if match and holds_file(folder, config_path):
+            dated[name] = match
+    chosen = set()
+    if isinstance(value, str):
+        named = Path(value)
+        if named.parent == root and named.name in folders and re.fullmatch(DATED_NAME, named.name):
+            chosen.add(named.name)
+    for name, match in dated.items():
+        if match.group(2) == "-1":  # only the installer numbers from 1
+            chosen.add(name)
+            if match.group(1) in dated:
+                chosen.add(match.group(1))
+    anchors = [re.fullmatch(DATED_NAME, name).group(1) for name in chosen]
+    for name in folders:
+        match = re.fullmatch(INSTALL_PREFIX + DATED_NAME, name)
+        if match:
+            anchors.append(match.group(1))
+    times = [t for t in map(stamp_time, anchors) if t]
+    for name, match in dated.items():
+        own = stamp_time(match.group(1))
+        # one install run writes all its backups within a few seconds
+        if own and any(0 <= (own - t).total_seconds() <= 10 for t in times):
+            chosen.add(name)
+    pairs = [(folders[name], root / (INSTALL_PREFIX + name)) for name in sorted(chosen)]
+    return [(old, new) for old, new in pairs if not os.path.lexists(new)]
 
 
 def rename_backup(rename):
@@ -273,11 +395,12 @@ def prepare_uninstall_backup(paths):
     load_config(paths["config_path"])  # what stops uninstall anyway stops it before these writes
     manifest = load_manifest(paths["flow_dir"], required=True)
     root = paths["backup_dir"]
-    action = plan_backup_root(root, take_content=True)
-    rename = plan_backup_rename(root, manifest.get("backup"))
+    action = plan_backup_root(root, take_content=True, flow_dir=paths["flow_dir"])
+    renames = plan_backup_renames(root, manifest.get("backup"), paths["config_path"])
     if action:
         make_backup_root(root, action)
-    if rename:
+        print(describe_backup_root(root, action, manifest.get("backup")))
+    for rename in renames:
         rename_backup(rename)
 
 
@@ -1069,8 +1192,8 @@ def compute_apply(args, paths):
         old_manifest = {}
     if flow_dir.exists() and not flow_dir.is_dir():
         fail("flow path is not a directory: %s" % flow_dir)
-    backup_root_action = plan_backup_root(backup_dir)
-    backup_rename = plan_backup_rename(backup_dir, old_manifest.get("backup"))
+    backup_root_action = plan_backup_root(backup_dir, flow_dir=flow_dir)
+    backup_renames = plan_backup_renames(backup_dir, old_manifest.get("backup"), config_path)
 
     daemon_old = config.get("daemon", {})
     old_prompt = daemon_old.get("appendSystemPrompt", "")
@@ -1225,7 +1348,7 @@ def compute_apply(args, paths):
         or hooks_changed
         or manifest_changed
         or backup_root_action is not None
-        or backup_rename is not None
+        or bool(backup_renames)
     )
 
     return {
@@ -1233,7 +1356,7 @@ def compute_apply(args, paths):
         "user_home": user_home,
         "backup_dir": backup_dir,
         "backup_root_action": backup_root_action,
-        "backup_rename": backup_rename,
+        "backup_renames": backup_renames,
         "config_path": config_path,
         "flow_dir": flow_dir,
         "manifest_path": manifest_path,
@@ -1269,21 +1392,20 @@ def config_key_changes(state):
     return keys
 
 
+def root_line(state):
+    return describe_backup_root(
+        state["backup_dir"], state["backup_root_action"], state["old_manifest"].get("backup")
+    )
+
+
 def describe_state(state):
     lines = []
     lines.append("home: %s" % state["home"])
     lines.append("config: %s" % state["config_path"])
     if state["backup_root_action"]:
-        lines.append(
-            "backup root %s: %s %s"
-            % (
-                state["backup_dir"],
-                "create with" if state["backup_root_action"] == "create" else "add",
-                BACKUP_MARKER,
-            )
-        )
-    if state["backup_rename"]:
-        lines.append("earlier backup %s: rename to %s" % state["backup_rename"])
+        lines.append(root_line(state))
+    for rename in state["backup_renames"]:
+        lines.append("earlier backup %s: rename to %s" % rename)
     key_changes = config_key_changes(state)
     if key_changes:
         lines.append("config keys: %s" % ", ".join(key_changes))
@@ -1362,8 +1484,9 @@ def run_apply(args, paths):
 
     if state["backup_root_action"]:  # before the first backup puts a folder in it
         make_backup_root(state["backup_dir"], state["backup_root_action"])
-    if state["backup_rename"]:
-        rename_backup(state["backup_rename"])
+        print(root_line(state))
+    for rename in state["backup_renames"]:
+        rename_backup(rename)
     backup_path = backup_sources(state["backup_dir"], state_backup_sources(state))
     state["new_manifest"]["backup"] = str(backup_path)
     print("backup: %s" % backup_path)

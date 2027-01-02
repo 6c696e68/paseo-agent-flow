@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Layers</title>
+<style>
+body { margin: 20px; font: 16px system-ui; }
+button { font: inherit; padding: 6px 14px; background: #0a7; color: #fff; border: 0; }
+.scene { display: none; }
+.scene:target { display: block; }
+.stage { position: relative; width: 320px; height: 140px; margin: 20px; }
+#white { position: fixed; inset: 0; background: #fff; pointer-events: none; }
+#holder { position: fixed; inset: 0; pointer-events: none; }
+#faint { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.3); pointer-events: none; }
+#ghost { position: fixed; inset: 0; background: #000; opacity: 0.2; pointer-events: none; }
+#below { position: fixed; inset: 0; background: #fff; pointer-events: none; z-index: 0; }
+.above { position: relative; z-index: 1; }
+#chipBtn { position: absolute; left: 30px; top: 40px; width: 160px; height: 48px; }
+#chip { position: absolute; left: 30px; top: 40px; width: 36px; height: 24px; background: #fff; pointer-events: none; }
+#longbar { position: fixed; left: 0; right: 0; bottom: 0; height: 60px; background: #fff; pointer-events: none; }
+.row { height: 50px; display: flex; align-items: center; }
+.under { position: absolute; left: 30px; top: 40px; width: 160px; height: 48px; }
+#ownBox, #ownPaint { position: absolute; left: 30px; top: 40px; width: 20px; height: 20px; margin: 0; }
+#ownPaint { background: #07f; pointer-events: none; }
+#linkHost, #dimHost, #oklch, #zeroImg { pointer-events: none; }
+#dimHost { opacity: 0.2; }
+#oklch { background: oklch(0.2 0.03 260); }
+#zeroImg { opacity: 0; }
+</style></head>
+<body>
+<h1>Layers</h1>
+
+<section class="scene" id="s-white">
+  <button id="whiteBtn">Under a white layer</button>
+  <div id="white"></div>
+</section>
+
+<section class="scene" id="s-chip">
+  <div class="stage">
+    <button id="chipBtn">Under a chip</button>
+    <div id="chip"></div>
+  </div>
+</section>
+
+<section class="scene" id="s-holder">
+  <button id="holderBtn">Under a holder</button>
+  <div id="holder"></div>
+</section>
+
+<section class="scene" id="s-faint">
+  <button id="faintBtn">Under a faint layer</button>
+  <div id="faint"></div>
+</section>
+
+<section class="scene" id="s-ghost">
+  <button id="ghostBtn">Under a ghost</button>
+  <div id="ghost"></div>
+</section>
+
+<section class="scene" id="s-below">
+  <button id="belowBtn" class="above">Above a white layer</button>
+  <div id="below"></div>
+</section>
+
+<section class="scene" id="s-own">
+  <div class="stage"><label>
+    <input id="ownBox" type="checkbox">
+    <span id="ownPaint"></span>
+  </label></div>
+</section>
+
+<section class="scene" id="s-shadowlink">
+  <div class="stage">
+    <button id="linkBtn" class="under">Under a link's part</button>
+    <div id="linkHost" class="under"></div>
+  </div>
+</section>
+
+<section class="scene" id="s-shadowdim">
+  <div class="stage">
+    <button id="dimBtn" class="under">Under a dim host</button>
+    <div id="dimHost" class="under"></div>
+  </div>
+</section>
+
+<section class="scene" id="s-oklch">
+  <div class="stage">
+    <button id="oklchBtn" class="under">Under a dark layer</button>
+    <div id="oklch" class="under"></div>
+  </div>
+</section>
+
+<section class="scene" id="s-img">
+  <div class="stage">
+    <button id="imgBtn" class="under">Under a picture not shown</button>
+    <img id="zeroImg" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" class="under">
+  </div>
+</section>
+
+<section class="scene" id="s-longbar">
+  <div id="rows"></div>
+  <div id="longbar"></div>
+</section>
+<script>
+  const layer = 'position: absolute; inset: 0; background: #000; pointer-events: none;';
+  document.getElementById('linkHost').attachShadow({mode: 'open'}).innerHTML = '<a href="/x"><span style="' + layer + '"></span></a>';
+  document.getElementById('dimHost').attachShadow({mode: 'open'}).innerHTML = '<div style="' + layer + '"></div>';
+  const rows = document.getElementById('rows');
+  for (let n = 1; n <= 40; n++) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = n === 20 ? '<button id="barBtn">Open 20</button>' : '<button>Open ' + n + '</button>';
+    rows.appendChild(row);
+  }
+</script>
+</body></html>

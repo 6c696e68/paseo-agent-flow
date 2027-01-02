@@ -134,9 +134,11 @@ Lần cài đặt trước khi file đánh dấu xuất hiện: `apply` và `ful
 
 Từ đó về sau, `safe-backup` xóa các thư mục trong đó có tên dạng `YYYYMMDD-HHMMSS` (kèm nhãn hay không cũng vậy) sau 7 ngày.
 
-Sao lưu riêng của trình cài đặt giờ có tên `install-<ngày>-<giờ>` và `safe-backup` không bao giờ xóa chúng. Ở lần chạy đầu, trình cài đặt đổi tên bản sao lưu mà lần cài trước của nó đã ghi lại. Các bản sao lưu cũ hơn mang tên chỉ có ngày thì không được đổi tên: muốn giữ cái nào thì tự đổi tên nó thành `install-<tên cũ>`.
+Sao lưu riêng của trình cài đặt giờ có tên `install-<ngày>-<giờ>` và `safe-backup` không bao giờ xóa chúng. Ở lần chạy đầu, trình cài đặt đổi tên các bản sao lưu của những lần cài trước mà nó nhận ra được: bản mà lần cài gần nhất đã ghi lại, mọi thư mục `<ngày>-<giờ>-1` cùng thư mục của cùng giây đó, và thư mục được tạo trong vòng 10 giây sau một trong số này, với điều kiện bên trong có file config. `full --dry-run` liệt kê chúng. Một thư mục lẻ mang tên chỉ có ngày giờ mà không trường hợp nào ở trên chạm tới thì giữ nguyên tên: muốn giữ thì tự đổi tên nó thành `install-<tên cũ>`.
 
-`uninstall` giữ lại thư mục sao lưu, file đánh dấu và các bản sao lưu; nếu thư mục không còn thì nó tạo lại cùng với file đánh dấu.
+`uninstall` giữ lại thư mục sao lưu, file đánh dấu và các bản sao lưu; nếu thư mục không còn thì nó tạo lại cùng với file đánh dấu, và báo rõ khi thư mục đó từng được dùng, vì đó có thể là dấu hiệu ổ đĩa chưa được mount.
+
+Trình cài đặt dừng trước khi ghi bất cứ thứ gì khi thư mục sao lưu nằm trên ổ đĩa chưa được mount (một điểm mount trong `/etc/fstab`, hoặc một thư mục dưới `/Volumes`, `/media/<user>` hay `/run/media/<user>`), và khi thư mục sao lưu chính là thư mục flow hoặc nằm trong đó: hãy chọn thư mục khác bằng `--backup-dir`.
 
 `--dry-run` chỉ dùng với `full`; với lệnh khác, trình cài đặt dừng và không đổi gì.
 

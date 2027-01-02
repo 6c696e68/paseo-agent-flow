@@ -17,6 +17,7 @@ Cases, with --cases FILE (JSON), each on a fresh page:
 Steps: click hover focus tap SEL | press KEY | fill SEL TEXT | select SEL OPTION (a <select>, by value or label)
        drag SEL DX DY | scroll SEL (into view) | wait MS (max 2000) | size W H
        expect SEL visible|hidden|focused|disabled|enabled|text=PART or text=/REGEX/|attr:NAME=VALUE|count=N
+               disabled counts inert, on the control or on an element above it, also through a shadow host.
        eval JS (must become truthy: it is asked again until the step time is over, so it waits for a state)
        now JS  (must be truthy at this moment, asked once: for a state that passes by, such as a message that is
                replaced, a button that is off while a request runs, or a count that must not have risen)
@@ -38,7 +39,7 @@ Steps: click hover focus tap SEL | press KEY | fill SEL TEXT | select SEL OPTION
                    over its text) is no cover, and click, tap and hover go through it as a person's would.
                    An element under a bar that stays in place (a sticky header, a fixed bottom bar, the
                    footer of a sheet that scrolls) is scrolled clear of it first; it fails only if it
-                   stays covered.
+                   stays covered. whole counts a layer that paints even when it takes no clicks (pointer-events: none).
 SEL is a Playwright selector: css, role=button[name="x"], text=..., add ' >> nth=0' to pick one of several,
        ' >> visible=true' for the shown one where a hidden twin matches too (a menu made for another width).
 Results: pass; fail (the page is wrong, or on 'nothing matches' the selector: the row says how far it got and the closest text
@@ -302,6 +303,14 @@ def one(page, selector):
     return target
 
 
+# The inert attribute makes a control unusable without disabling it; walk up through shadow hosts as well.
+INERT_JS = """element => {
+  for (let node = element; node; node = node.parentNode || node.host)
+    if (node.nodeType === 1 && node.hasAttribute('inert')) return true;
+  return false;
+}"""
+
+
 def expect(page, selector, want):
     if want == 'hidden' or want.startswith('count='):
         target = page.locator(selector)
@@ -320,7 +329,10 @@ def expect(page, selector, want):
     if want == 'focused':
         return until(lambda: (target.evaluate('e => e === document.activeElement'), page.evaluate('document.activeElement.outerHTML.slice(0, 120)')))
     if want in ('disabled', 'enabled'):
-        return until(lambda: (target.is_disabled() == (want == 'disabled'), 'disabled' if target.is_disabled() else 'enabled'))
+        def state():
+            off = target.is_disabled() or target.evaluate(INERT_JS)
+            return off == (want == 'disabled'), 'disabled' if off else 'enabled'
+        return until(state)
     if want.startswith('text='):
         regex = re.fullmatch(r'/(.+)/(i?)', want[5:])
         try:
@@ -473,12 +485,66 @@ WHOLE_JS = """elements => elements.map(element => {
       why.push(`spans ${n(top)} to ${n(bottom)} from the top inside ${name(box)}, which shows ${n(b.top)} to ${n(b.bottom)} and hides the rest`);
   }
   if (!why.length && style.pointerEvents !== 'none') {
+    const paint = layer => {
+      let seen = 1;  // up through shadow roots as `holds` goes; a root and the document have no style
+      for (let up = layer; up; up = up.parentNode || up.host) if (up.nodeType === 1) seen *= parseFloat(getComputedStyle(up).opacity) || 0;
+      if (seen < 0.5) return false;
+      if (/^(IMG|CANVAS|VIDEO|SVG)$/i.test(layer.tagName)) return true;
+      const s = getComputedStyle(layer);
+      if (s.backgroundImage && s.backgroundImage !== 'none') return true;
+      const colour = s.backgroundColor || '';
+      const list = colour.match(/^rgba?\\(([^)]+)\\)$/), slash = colour.match(/\\/\\s*([\\d.]+)(%?)\\s*\\)$/);  // oklch(l c h / a), color(srgb r g b / a)
+      const parts = list ? list[1].split(/[\\s,\\/]+/).filter(Boolean) : [];
+      const alpha = list ? (parts.length > 3 ? parseFloat(parts[3]) : 1) : slash ? parseFloat(slash[1]) / (slash[2] ? 100 : 1) : colour ? 1 : 0;
+      return alpha * seen >= 0.5;
+    };
+    let every = null;
+    const layers = () => {
+      if (!every) {
+        every = [];
+        const walk = root => {
+          for (const node of root.querySelectorAll('*')) {
+            every.push(node);
+            if (node.shadowRoot) walk(node.shadowRoot);
+          }
+        };
+        walk(document);
+      }
+      return every;
+    };
+    // A layer with pointer-events: none is skipped by elementFromPoint, so let the browser hit-test it by making it clickable for a moment.
+    const painted = (px, py) => {
+      for (const layer of layers()) {
+        if (holds(element, layer) || holds(layer, element) || control(element, layer)) continue;
+        if (getComputedStyle(layer).pointerEvents !== 'none') continue;
+        const box = layer.getBoundingClientRect();
+        if (!box.width || !box.height || px < box.left || px > box.right || py < box.top || py > box.bottom) continue;
+        if (!paint(layer)) continue;
+        const value = layer.style.getPropertyValue('pointer-events'), priority = layer.style.getPropertyPriority('pointer-events');
+        const had = layer.hasAttribute('style');
+        layer.style.setProperty('pointer-events', 'auto', 'important');
+        let top;
+        try {
+          top = at(px, py);
+        } finally {
+          if (value) layer.style.setProperty('pointer-events', value, priority);
+          else {
+            layer.style.removeProperty('pointer-events');
+            if (!had && layer.getAttribute('style') === '') layer.removeAttribute('style');
+          }
+        }
+        if (top && holds(layer, top)) return layer;
+      }
+      return null;
+    };
     const cover = () => {
       const x = [Math.max(own.left, 0) + 2, (Math.max(own.left, 0) + Math.min(own.right, innerWidth)) / 2, Math.min(own.right, innerWidth) - 2];
       const y = [Math.max(own.top, 0) + 2, (Math.max(own.top, 0) + Math.min(own.bottom, innerHeight)) / 2, Math.min(own.bottom, innerHeight) - 2];
       for (const [px, py] of [[x[1], y[1]], [x[0], y[0]], [x[2], y[0]], [x[0], y[2]], [x[2], y[2]]]) {
         const top = at(px, py);
         if (top && !holds(element, top) && !holds(top, element) && !control(element, top)) return `covered at ${n(px)}, ${n(py)} by ${name(top)}`;
+        const layer = painted(px, py);
+        if (layer) return `covered at ${n(px)}, ${n(py)} by ${name(layer)}`;
       }
       return '';
     };
