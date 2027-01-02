@@ -8,7 +8,8 @@
 For full test suites, builds and browsers. A single test file, a type check or a dev server does not need it:
 a server never ends, and what it takes is seen as memory that is not free.
 Nothing is configured: free memory is read at each start, and the peak of every command is measured and remembered per project.
-A command runs beside others when its remembered peak fits in what is free. One never seen before is first taken for a large one,
+A command runs beside others when its remembered peak fits in what is free. One never seen before is first taken for the largest
+remembered command of its project that starts with the same two words (a script with other arguments), else for a large one,
 by what 9 in 10 of the remembered commands stay under, until it is measured; with hardly any history it runs alone.
 Exit code: that of the command; 75 no room, nothing ran: do other work, then run the same command again;
 124 ran far longer than it ever did; 137 memory ran out. In these two it was stopped with everything it had started.
@@ -186,6 +187,21 @@ def remembered(history, name):
     return {key: [max(max(past[key]) for past in same)] for key in ('mb', 's')} if same else None
 
 
+SHELL = re.compile(r'[;&|()`$<>]')  # a line with these is more than the command it starts with
+
+
+def related(history, name):
+    """MB for a simple command never seen before, from those of its project that start with the same two words.
+    Scripts change their arguments far more often than what they need."""
+    project, colon, text = name.partition(': ')
+    words = text.split()
+    if not colon or len(words) < 2 or words[1].startswith('-') or SHELL.search(text):
+        return None
+    start = f"{project}: {' '.join(words[:2])} "
+    peaks = [max(past['mb']) for other, past in history.items() if f'{other} '.startswith(start) and not SHELL.search(other)]
+    return int(max(peaks) * MARGIN) if peaks else None
+
+
 def guess(history):
     """MB for a command never seen before. Not the largest one ever: a single huge run would make every new script wait for an empty machine."""
     peaks = sorted(max(past['mb']) for past in history.values())
@@ -230,7 +246,7 @@ def enter(name, args):
         with Gate():
             history, jobs = load(HISTORY), running()
             past = remembered(history, name)
-            need = int(max(past['mb']) * MARGIN) if past else guess(history)
+            need = int(max(past['mb']) * MARGIN) if past else related(history, name) or guess(history)
             largest = max((max(old['mb']) for old in history.values()), default=0)
             if place is None:
                 since = turn(key, time.time())

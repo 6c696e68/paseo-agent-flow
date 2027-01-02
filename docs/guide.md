@@ -8,16 +8,16 @@ The prompts in [`flow/`](../flow) are the rules themselves. This page explains t
 
 | Agent | Loads | About |
 |---|---|---|
-| Any child | `core.md` | 2,500 tokens |
-| Lead on a small job | `core.md` | 2,500 tokens |
-| Lead with a team | `core.md` and `lead.md` | 6,400 tokens |
+| Any child | `core.md` | 3,000 tokens |
+| Lead on a small job | `core.md` | 3,000 tokens |
+| Lead with a team | `core.md` and `lead.md` | 7,800 tokens |
 | Lead in a rare case | plus one playbook | 170 to 430 tokens each |
 
 An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.
 
 ## Packets
 
-The Lead sends a packet and gets one back. Same keys both ways, empty ones left out.
+The Lead sends a packet and gets one back. Same keys both ways, empty ones left out. Packets are in English: a ticket asks for work, a report answers, and a report starts with `status:`.
 
 ```text
 role: peer
@@ -57,6 +57,10 @@ unknowns: the API returns the end date without a time zone; read as shop time
 
 A reviewer may only block on a rule that was written down, or on a real bug. That keeps fix rounds short. After three rounds the Lead asks you.
 
+A ticket on a risky area gets one more look before its first builder starts. A Reviewer-strict reads only the rules and the requirement, once per task, and looks for a sequence of events that follows every rule and still ends with money, access or data wrong. It costs about 60K tokens. Each blocker rewrites the rule it names, with a case; the check adds no ticket and no rule of its own.
+
+What a reviewer sees beyond the ticket waits for a later ticket, it does not go back to the builder: a case the rules never named is a `new case`, a small visual difference is `polish`. Both are collected for one ticket over all screens of the pattern once the tickets of that pattern are closed.
+
 ## The context rule
 
 Each request sends the whole conversation again. Cached text is cheap, but it is paid for on every request. That makes old context the largest cost.
@@ -84,17 +88,21 @@ Both messages must use the default way of sending. With `activeTurnBehavior: "qu
 
 ## Proof before review
 
-Builders show each numbered rule of their ticket with a test or a check, and break the riskiest rule once to see its test fail. Screens are driven in a real browser before a reviewer sees them. If several tickets follow one pattern, the first one is built and reviewed alone, and its defects become rules for the rest.
+Builders show each numbered rule of their ticket with a test or a check, and break the riskiest rule once to see its test fail, on a copy that is restored afterwards. Every rule names its cases, one to four inputs with what must be seen; a `never` or `always` without cases is not a rule yet. Screens are driven in a real browser before a reviewer sees them. If several tickets follow one pattern, the first one is built and reviewed alone, and its defects become rules for the rest.
 
 ## Tools
 
-All three are in `flow/bin` and explain themselves with `--help`.
+Seven tools are in `flow/bin`; the Python ones explain themselves with `--help`. One is a safety net: before the first write in a workspace that holds data or env files the repo cannot regenerate, the Lead runs `safe-backup` once and names the backup folder in the constraints of every packet.
 
 | Tool | What it does |
 |---|---|
 | `heavy '<command>'` | Lets a test suite, build or browser start when its measured memory fits, first come first served, over all agents. Nothing to configure. `heavy --report` shows the queue |
-| `ui-check.py` | Opens routes at several widths and themes, drives controls from a small JSON file, reports pass or fail. Needs Playwright |
+| `ui-check.py` | Opens routes at several widths and themes, drives controls from a small JSON file, reports pass or fail. A sweep of two or more pages saves their tops side by side as one picture. Needs Playwright |
 | `flow-report.py <lead id>` | Requests, tokens, idle turns and review verdicts of one team task |
+| `packet-lint.py` | Lints a ticket packet against the rules of `lead.md` a machine can check. A tool the Lead may run by hand; nothing calls it automatically |
+| `safe-backup` | Copies data and env files the repo cannot regenerate to a timestamped folder, compares sizes and prunes backups older than 7 days. It needs the `cp` of macOS (`cp -c`); with another `cp` it stops and writes nothing |
+| `claude-codemode` | Starts Claude Code with Code Mode on, for hosts that talk to the Agent SDK |
+| `claude-lean` | Starts Claude Code for child agents with a smaller fixed context, because every request re-reads it |
 
 ## Playbooks
 

@@ -9,6 +9,8 @@ import unittest
 from tests.test_hooks import HOOK, HookCase
 from tests.test_install import REPO_ROOT, InstallerTestBase
 
+TOOLS = ("heavy", "ui-check.py", "flow-report.py", "claude-codemode", "claude-lean", "packet-lint.py", "safe-backup")
+
 
 class FullTests(InstallerTestBase):
     def start(self, config):
@@ -29,12 +31,44 @@ class FullTests(InstallerTestBase):
         providers = config["agents"]["providers"]
         self.assertEqual(providers["claude"]["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "250000")
         self.assertTrue(os.access(providers["claude-codemode"]["command"][0], os.X_OK))
-        for tool in ("heavy", "ui-check.py", "flow-report.py"):
-            self.assertTrue(os.access(self.home / "flow" / "bin" / tool, os.X_OK))
+        for tool in TOOLS:
+            self.assertTrue(os.access(self.home / "flow" / "bin" / tool, os.X_OK), tool)
+        flow_bin = self.home / "flow" / "bin"
+        lean = providers["claude-lean"]
+        self.assertEqual(lean["command"], [str(flow_bin / "claude-lean")])
+        self.assertEqual(lean["extends"], "claude")
+        for key in ("env", "paseoTools"):
+            self.assertEqual(lean[key], providers["claude-codemode"][key])
+        self.assertTrue(lean["label"] and lean["description"])
+        for role in ("peer-strong", "reviewer", "reviewer-strict"):
+            self.assertEqual(profiles[role]["provider"], "claude-lean")
+        wanted = json.loads((REPO_ROOT / "profiles" / "models.full.json").read_text(encoding="utf-8"))
+        for role in ("peer-strong", "reviewer", "reviewer-strict"):
+            self.assertEqual(profiles[role]["model"], wanted[role]["model"])
         for path in (".claude/CLAUDE.md", ".config/opencode/AGENTS.md", ".pi/agent/AGENTS.md", ".claude/hooks/paseo_agent.py",
                      ".claude/hooks/paseo-goal-notice.py", ".config/agent-hooks/paseo-agent.mjs", ".config/opencode/agents/scout.md"):
             self.assertTrue((self.user_home / path).is_file(), path)
         self.assertIn("full: ok", self.run_install("verify").stdout)
+
+    def test_uninstall_removes_the_tools_and_the_provider_but_not_the_backups(self):
+        self.start({})
+        self.run_install("full")
+        old = self.backups / "20000101-000000"
+        old.mkdir()
+        self.run_install("uninstall")
+        for tool in TOOLS:
+            self.assertFalse((self.home / "flow" / "bin" / tool).exists(), tool)
+        self.assertNotIn("claude-lean", json.dumps(self.read_json(self.config_path)))
+        self.assertTrue(old.is_dir())
+        self.assertTrue((self.backups / ".safe-backup").is_file())
+
+    def test_a_provider_of_that_name_is_kept_and_said(self):
+        mine = {"extends": "claude", "label": "Mine"}
+        self.start({"agents": {"providers": {"claude-lean": mine}}})
+        self.assertIn("config agents.providers.claude-lean: kept", self.run_install("full").stdout)
+        self.assertEqual(self.read_json(self.config_path)["agents"]["providers"]["claude-lean"], mine)
+        self.run_install("uninstall")
+        self.assertEqual(self.read_json(self.config_path)["agents"]["providers"]["claude-lean"], mine)
 
     def test_second_run_changes_nothing_and_uninstall_restores(self):
         self.start({"daemon": {"listen": "x"}, "agents": {"providers": {"claude": {"enabled": True}}}})

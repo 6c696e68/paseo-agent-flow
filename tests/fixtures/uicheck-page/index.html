@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ui-check test page</title>
+<style>
+  body { margin: 16px; font: 16px/24px system-ui, sans-serif; }
+  section { margin: 0 0 24px; position: relative; }
+  button { font: inherit; padding: 4px 12px; }
+  .sideways { width: 200px; overflow-x: auto; }
+  .sideways .row { width: 420px; display: flex; justify-content: space-between; }
+  #cut { max-height: 24px; overflow: hidden; width: 160px; }
+  #ellipsis { width: 90px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #scrolls { max-height: 24px; overflow-y: auto; width: 160px; }
+  .cover { position: absolute; left: 0; top: 0; width: 200px; height: 40px; background: #eee; }
+  .corner { position: absolute; left: 0; top: 0; width: 24px; height: 40px; background: #ddd; }
+  #list { height: 100px; overflow-y: auto; width: 200px; }
+  #list p { margin: 0; height: 40px; }
+  #offscreen { position: absolute; left: -40px; top: 0; }
+  .clip { width: 120px; overflow: hidden; }
+  #spill { width: 100px; white-space: nowrap; }
+  #late { max-height: 0; overflow: hidden; width: 160px; }
+  #late.open { max-height: none; }
+  #below { margin-top: 1800px; }
+</style>
+</head>
+<body>
+<h1>ui-check test page</h1>
+<section><button id="ok">Plain button</button> <button class="many">One</button> <button class="many">Two</button> <button class="many" hidden>Hidden</button> <span id="empty"></span></section>
+<section class="sideways"><div class="row"><button id="near">Near</button><button id="far">Far</button></div></section>
+<section><p id="cut">A first line of text and then a second line that the box hides.</p></section>
+<section><p id="ellipsis">A long name that ends in three dots</p></section>
+<section><p id="scrolls">A first line of text and then a second line that the box lets the reader scroll to.</p></section>
+<section style="height: 40px"><button id="covered">Under a sheet</button><div class="cover"></div></section>
+<section style="height: 40px"><button id="edge">Partly under a strip</button><div class="corner"></div></section>
+<section id="list"><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p><p>6</p><p id="inlist">7 last in the list</p></section>
+<section style="height: 40px"><button id="offscreen">Off the left side</button></section>
+<section class="clip"><p id="spill">Averyveryverylongunbrokenwordthatspills</p></section>
+<section><p id="late">Opens a moment after the page.</p></section>
+<section><button id="off" disabled>Switched off</button> <input id="readonly" readonly value="fixed"></section>
+<section><button id="below">Far below</button></section>
+<script>
+  setTimeout(() => document.getElementById('late').classList.add('open'), 250);
+</script>
+<section><button class="twin">Twin shown</button> <button class="twin" style="visibility: hidden">Twin out of sight</button>
+<details><summary>More</summary><button class="twin">Twin in closed details</button></details></section>
+<style>.choice{position:relative;display:block;width:200px;padding:8px;border:1px solid #333} .choice input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0}
+.veiled{position:relative;width:200px} .veiled div{position:absolute;inset:0;background:#fff}</style>
+<section><label class="choice"><input type="radio" name="pay" id="stars"><span id="starstext">650 Stars</span></label></section>
+<section class="veiled"><button id="veiled">Veiled</button><div></div></section>
+</body>
+</html>

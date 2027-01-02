@@ -115,3 +115,38 @@ Not tested yet:
 - **Models.** Give Peer-strong and Reviewer-strict other models than Peer and Reviewer. If they are the same, strict review only adds a second look by the same eyes.
 - **A second quota.** If all child roles use one plan, the whole team stops when it runs out.
 - **Tools.** Each connected MCP server adds its tool descriptions to the first prompt of every agent. On this host the first request of most sessions had 22,000 to 50,000 tokens, depending on the coding tool (the child in the test above is at the low end). That is far more than these rules. Remove servers that you do not use.
+
+## Tuning run, 2027-01-01 to 2027-01-02
+
+After the report above, the flow was tuned and measured once more.
+
+All numbers come from a lab: one task (a dialog that changes a balance, with a stand-in backend), the same prompt and fixture for every chain. No real project run has been measured with the tuned flow yet. "K" = thousand tokens weighted by price (cache read 0.1, cache write 1.25, input 1, output 5), summed over the Lead and all children of a chain.
+
+| flow | chains | cost of each chain | mean | minutes |
+|---|---|---|---|---|
+| before the run | 3 | 1778K, 2913K, 1976K | 2222K | 55, 106, 65 |
+| tuned, no rules check | 4 | 1024K, 1274K, 1365K, 1079K | 1186K (-47%) | 27, 28, 28, 18 |
+| tuned, with the rules check for RISK tickets (what is published) | 3 | 1765K, 1912K, 1859K | 1845K (-17%) | 34, 32, 34 |
+
+- Every tuned chain without the check was cheaper than every chain before (exact test 1/35 = 0.029).
+- Browser runs per chain 30, 49, 44 before; 15, 23, 13, 14 tuned. Failed ones 23, 28, 23 before; 8, 14, 4, 7 tuned.
+- A task without a RISK area (a refunds page) on the TEAM route: 495K, 398K, 479K; no rules check is launched there.
+
+Quality, each build judged by a fresh strict reviewer with one neutral packet:
+
+| measure | before | tuned, no check | tuned, with the rules check |
+|---|---|---|---|
+| builds with a proven double send of the money request | 3 of 3 | 4 of 4 | 0 of 3, two reviews each |
+| other blockers, first review | 3, 4, 4 | 2, 2, 1, 0 | 2, 2, 2 |
+| hidden checks of the lab | 33 or 34 of 34, 2 of 2 | the same | the same |
+
+- 0 of 3 against 7 of 7 without a check: exact test 1/120 = 0.008. The check costs about 57K per task.
+- A longer form of the rules check was tried and dropped: 1 of 3 builds still had the double send, at 1841K, 2068K and 3627K.
+- A closing review after the fix round was tried and dropped: 3 of 4 fixed builds still had a proven fault, 380K to 540K per build.
+- Samples are small (3 or 4 chains per row, one task): the direction is clear, the exact numbers may move.
+
+Tools:
+
+- `ui-check.py` on 56 known-answer cases: the version before the run got 2 right, refused 40 (step kinds it did not have) and gave 2 wrong verdicts; the published version gets 57 of 57, also on pages built of web components.
+- Screen reviewers on the cheap model: before the rules 19 of 19 real sessions ran past 15 minutes (median 39) and 17 never used `ui-check.py`; after, 0 of 14 lab sessions ran past 15 minutes (median 4.7).
+- Test cases of the six tools 131 before, 330 now. Seeded faults that the suites notice: lead hook 93 -> 182 of 206, flow-report 88 -> 188 of 247, safe-backup 63 -> 90 of 115, packet-lint 45 -> 83 of 94, heavy 10 -> 26 of 27, ui-check 205 of 214 (not measured before).

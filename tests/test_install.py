@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import install
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALL = REPO_ROOT / "install.py"
 ROLES = json.loads(
@@ -1150,6 +1152,84 @@ class ManifestDefaultsTests(InstallerTestBase):
             self.read_json(self.config_path),
             {"daemon": {"appendSystemPrompt": original_prompt}},
         )
+
+
+class BackupRootTests(InstallerTestBase):
+    def installed_root_line(self):
+        text = (self.home / "flow" / "bin" / "safe-backup").read_text(encoding="utf-8")
+        return next(line for line in text.splitlines() if line.startswith("ROOT = "))
+
+    def test_apply_and_full_write_the_backup_dir_into_the_tool(self):
+        for command in ("apply", "full"):
+            with self.subTest(command):
+                self.write_json(self.config_path, {})
+                self.run_install(command)
+                self.assertTrue(self.installed_root_line().startswith('ROOT = "%s"' % self.backups))
+                self.run_install("uninstall")
+
+    def test_a_quote_or_backslash_in_the_path_stays_part_of_the_path(self):
+        self.write_json(self.config_path, {})
+        self.backups = self.root / 'a "b" \\n'
+        self.run_install("apply")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SAFE_BACKUP_")}
+        done = subprocess.run([sys.executable, str(self.home / "flow" / "bin" / "safe-backup"), str(self.config_path)],
+                              capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(Path(done.stdout.splitlines()[-1]).parent, self.backups)
+
+    def test_a_missing_root_is_created_private_with_its_parents(self):
+        for command in ("apply", "full"):
+            with self.subTest(command):
+                self.write_json(self.config_path, {})
+                self.backups = self.root / command / "a" / "b"
+                self.run_install(command)
+                self.assertEqual((self.backups / ".safe-backup").read_bytes(), b"")
+                for folder in (self.backups, self.backups.parent):
+                    self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700, folder)
+                self.run_install("uninstall")
+                self.assertTrue((self.backups / ".safe-backup").is_file())
+
+    def test_an_empty_root_is_marked(self):
+        self.write_json(self.config_path, {})
+        self.backups.mkdir()
+        self.run_install("apply")
+        self.assertTrue((self.backups / ".safe-backup").is_file())
+
+    def test_a_marked_root_keeps_what_it_holds(self):
+        self.write_json(self.config_path, {})
+        (self.backups / "20000101-000000").mkdir(parents=True)
+        (self.backups / "notes").write_text("mine", encoding="utf-8")
+        (self.backups / ".safe-backup").write_text("kept", encoding="utf-8")
+        self.run_install("apply")
+        self.assertEqual((self.backups / ".safe-backup").read_text(encoding="utf-8"), "kept")
+        self.assertEqual((self.backups / "notes").read_text(encoding="utf-8"), "mine")
+        self.assertTrue((self.backups / "20000101-000000").is_dir())
+
+    def test_a_filled_folder_without_marker_stops_before_any_write(self):
+        self.write_json(self.config_path, {})
+        self.backups.mkdir()
+        (self.backups / "notes").write_text("mine", encoding="utf-8")
+        before = self.snapshot()
+        for command, extra in (("apply", ()), ("full", ()), ("full", ("--dry-run",))):
+            with self.subTest(command=command, extra=extra):
+                proc = self.run_install(command, *extra, check=False)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("touch %s" % (self.backups / ".safe-backup"), proc.stderr)
+                self.assertIn("more than 7 days back will then be removed", proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse((self.home / "flow").exists())
+
+    def test_dry_run_says_what_happens_to_the_root_and_creates_nothing(self):
+        self.write_json(self.config_path, {})
+        out = self.run_install("full", "--dry-run").stdout
+        self.assertIn("backup root %s: create with .safe-backup" % self.backups, out)
+        self.assertFalse(self.backups.exists())
+
+    def test_a_root_on_a_volume_that_is_not_mounted_stops(self):
+        # in this process with a fake mount table: /Volumes is never touched
+        for path in ("/Volumes/gone", "/Volumes/gone/backups"):
+            with self.subTest(path), self.assertRaisesRegex(install.InstallError, "/Volumes/gone is not mounted"):
+                install.plan_backup_root(Path(path), ismount=lambda volume: False)
 
 
 class UserHomeTests(InstallerTestBase):

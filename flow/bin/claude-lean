@@ -1,0 +1,52 @@
+#!/bin/bash
+# Runs Claude Code for a child of a Paseo chain (Peer-strong, Reviewer, Reviewer-strict)
+# with a smaller fixed context: every request of a child re-reads it.
+# Measured 2027-01-01 with `claude -p` in an empty folder: 27.9K tokens, 12.9K with this.
+#   deniedMcpServers      the MCP servers of the user's own ~/.claude.json are not loaded;
+#                         the host's tools and the servers of a repo (.mcp.json) stay
+#   --disallowedTools     tools a child may not use anyway
+#   enabledPlugins        off for the plugins named in $CLAUDE_LEAN_PLUGINS_OFF (names separated by
+#                         spaces, e.g. "name@marketplace"): no skills and no SessionStart text of theirs
+#   skillOverrides        the user's own and the built-in skills are not listed; the skills of
+#                         the repo stay (a verify skill, a kit skill), and so do `verify` and `run`
+# Hooks, CLAUDE.md, repo rule files and the permission mode are untouched.
+# Used by agents.providers.claude-lean in ~/.paseo/config.json. Undo: point the profile back to `claude`.
+set -euo pipefail
+CLAUDE=$(command -v claude || echo "$HOME/.local/bin/claude")
+JQ=$(command -v jq || echo /usr/bin/jq)
+
+# Subcommands and version probes pass through.
+case "${1-}" in
+  --version|-v|[!-]*) exec "$CLAUDE" "$@" ;;
+esac
+
+DENY="AskUserQuestion ListAgents ReportFindings ScheduleWakeup SendMessage SendToProject SendToProjectContext CronCreate CronDelete CronList RemoteTrigger PushNotification SavePlugin EnterWorktree ExitWorktree EnterPlanMode ExitPlanMode Agent Task NotebookEdit McpTaskCheck mcp__claude-code-remote__list_events"
+BUILTIN_OFF="deep-research design-sync dataviz update-config debug code-review simplify batch fewer-permission-prompts doctor claude-approvals loop schedule eval-builder claude-api run-skill-generator plugin-authoring workflow-authoring"
+USER_OFF=$(ls "$HOME/.claude/skills" 2>/dev/null || true)
+PLUGINS_OFF=$(printf '%s' "${CLAUDE_LEAN_PLUGINS_OFF-}" | "$JQ" -Rsc '[splits("\\s+") | select(length > 0) | {(.): false}] | add // {}')
+USER_MCP=$("$JQ" -c '[(.mcpServers // {}) | keys[] | {serverName: .}]' "$HOME/.claude.json" 2>/dev/null || echo '[]')
+LEAN=$(printf '%s\n' $BUILTIN_OFF $USER_OFF | "$JQ" -Rnc --argjson mcp "$USER_MCP" --argjson plugins "$PLUGINS_OFF" '
+  {enabledPlugins: $plugins,
+   deniedMcpServers: $mcp,
+   skillOverrides: ([inputs | select(length > 0) | {(.): "off"}] | add // {})}')
+
+load() {
+  case "$1" in
+    "{"*|[[:space:]]*"{"*) printf '%s' "$1" ;;
+    "~/"*) cat -- "$HOME/${1#\~/}" ;;
+    *) cat -- "$1" ;;
+  esac
+}
+
+# The host's own --settings would replace ours, so merge both into one; the host's keys win.
+settings=$LEAN
+rest=()
+merge() { settings=$(load "$1" | "$JQ" -c --argjson base "$settings" '$base * .'); }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --settings) merge "${2?--settings needs a value}"; shift 2 ;;
+    --settings=*) merge "${1#--settings=}"; shift ;;
+    *) rest+=("$1"); shift ;;
+  esac
+done
+exec "$CLAUDE" --settings "$settings" --disallowedTools "$DENY" ${rest[@]+"${rest[@]}"}

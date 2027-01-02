@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Safety backup of data and env files before the first write of a task.
+
+  safe-backup [--tag NAME] PATH...     back up, then remove backups older than 7 days
+  safe-backup --prune                  only remove backups older than 7 days
+  safe-backup --dedupe                 make equal files in the backups share their space; no content changes
+
+Copies each PATH to <root>/<YYYYMMDD-HHMMSS>[-NAME]/<absolute path>, keeps modes and times, never writes into an
+older backup, then compares file count and bytes. Prints one `ok` line per PATH, in the order given, and the backup
+folder last. A PATH that is a link is backed up with what it points to; links below a folder stay links. Sockets
+hold no data and are left out.
+A source on the same APFS volume as the root is cloned, which takes no space until one side changes; any other
+source is copied. Exit 0: every path is there and matches. Exit 1: nothing may be written, the reason is printed.
+It prints paths and sizes only, never file content.
+
+Old backups: a folder of the root whose name starts with a date (YYYYMMDD-) more than 7 days back is removed
+after each backup ($SAFE_BACKUP_KEEP_DAYS changes the 7). Anything else in the root is left alone.
+
+Root: $SAFE_BACKUP_ROOT, else the backup folder of the install. That one must be there and hold the file
+.safe-backup; neither is ever created here, so a disk that is not mounted is never replaced by a new folder.
+"""
+
+import datetime
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = "{{BACKUP_DIR}}"  # install.py writes the backup folder of the install here
+MARKER = ".safe-backup"
+
+KEEP_DAYS = 7
+DATED = re.compile(r"(\d{8})-")
+DEDUPE_FROM = 64 * 1024  # smaller files are not worth a hash
+
+
+def fail(text):
+    print(f"safe-backup: {text}", file=sys.stderr)
+    sys.exit(1)
+
+
+def measure(path):
+    """(files, bytes, sockets) under path. A link given as path is followed, links below it are not."""
+    if not os.path.isdir(path):
+        return 1, os.stat(path).st_size, 0
+    files = size = sockets = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            st = os.lstat(os.path.join(folder, name))
+            if stat.S_ISSOCK(st.st_mode):
+                sockets += 1  # cp leaves a socket out, and it holds no data
+                continue
+            files += 1
+            size += st.st_size
+    return files, size, sockets
+
+
+def inside(path, folder):
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def new_folder(root, tag):
+    stamp = time.strftime("%Y%m%d-%H%M%S") + (f"-{tag}" if tag else "")
+    for n in range(1, 100):
+        folder = os.path.join(root, stamp if n == 1 else f"{stamp}-{n}")
+        try:
+            os.mkdir(folder)
+            return folder
+        except FileExistsError:
+            continue
+    fail(f"no free folder name for {stamp}")
+
+
+def dated(root):
+    """(date, folder) of every backup folder in root, oldest first."""
+    out = []
+    for name in sorted(os.listdir(root)):
+        m = DATED.match(name)
+        path = os.path.join(root, name)
+        if not m or os.path.islink(path) or not os.path.isdir(path):
+            continue
+        try:
+            out.append((datetime.datetime.strptime(m.group(1), "%Y%m%d").date(), path))
+        except ValueError:
+            continue
+    return out
+
+
+def writable(function, path, _):
+    """rmtree meets a folder a backup kept read-only: open it and try once more."""
+    os.chmod(os.path.dirname(path), stat.S_IRWXU)
+    os.chmod(path, stat.S_IRWXU)
+    function(path)
+
+
+def prune(root):
+    try:
+        days = int(os.environ.get("SAFE_BACKUP_KEEP_DAYS") or KEEP_DAYS)
+    except ValueError:
+        days = KEEP_DAYS
+    if days < 1:
+        return 0, ["SAFE_BACKUP_KEEP_DAYS below 1: nothing removed"]
+    first_kept = datetime.date.today() - datetime.timedelta(days=days)
+    removed, errors = 0, []
+    for day, path in dated(root):
+        if day >= first_kept:
+            break
+        try:
+            shutil.rmtree(path, **({"onexc": writable} if sys.version_info >= (3, 12) else {"onerror": writable}))
+            removed += 1
+        except OSError as error:
+            errors.append(f"{path}: {error}")
+    return removed, errors
+
+
+def report_prune(root):
+    removed, errors = prune(root)
+    if removed:
+        print(f"removed {removed} backups older than {os.environ.get('SAFE_BACKUP_KEEP_DAYS') or KEEP_DAYS} days")
+    for e in errors[:5]:
+        print(f"safe-backup: not removed: {e}", file=sys.stderr)
+    return not errors
+
+
+def digest(path, limit=None):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        left = limit
+        while left is None or left > 0:
+            chunk = f.read(1 << 20 if left is None else min(1 << 20, left))
+            if not chunk:
+                break
+            h.update(chunk)
+            if left is not None:
+                left -= len(chunk)
+    return h.digest()
+
+
+def dedupe(root):
+    """Equal files become clones of one of them: same bytes, mode and time, shared space."""
+    by_size = {}
+    for _, folder in dated(root):
+        for base, _, names in os.walk(folder):
+            for name in names:
+                path = os.path.join(base, name)
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode) and st.st_size >= DEDUPE_FROM:
+                    by_size.setdefault(st.st_size, []).append(path)
+    files = saved = skipped = 0
+    for size, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        heads = {}
+        for path in paths:
+            try:
+                heads.setdefault(digest(path, 1 << 20), []).append(path)
+            except OSError:
+                skipped += 1
+        for group in heads.values():
+            if len(group) < 2:
+                continue
+            whole = {}
+            for path in group:
+                try:
+                    whole.setdefault(digest(path), []).append(path)
+                except OSError:
+                    skipped += 1
+            for same in whole.values():
+                master = same[0]
+                for path in same[1:]:
+                    st = os.lstat(path)
+                    tmp = path + ".safe-backup-tmp"
+                    try:
+                        if os.path.lexists(tmp):
+                            os.remove(tmp)
+                        done = subprocess.run(["cp", "-c", master, tmp], capture_output=True, text=True)
+                        if done.returncode or os.lstat(tmp).st_size != size:
+                            raise OSError(done.stderr.strip()[:200] or "size differs")
+                        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+                        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+                        os.replace(tmp, path)
+                        files += 1
+                        saved += size
+                    except OSError:
+                        skipped += 1
+                        if os.path.lexists(tmp):
+                            os.remove(tmp)
+    print(f"{files} files now share space, {saved / (1 << 30):.1f} GB of equal content; {skipped} skipped")
+
+
+def the_root():
+    root = os.environ.get("SAFE_BACKUP_ROOT")
+    if root:
+        if not os.path.isdir(root):
+            fail(f"{root} does not exist")
+        return root
+    if ROOT.startswith("{{"):
+        fail("not installed: run install.py, or set $SAFE_BACKUP_ROOT")
+    if not os.path.isdir(ROOT):
+        fail(f"the backup root {ROOT} is not there")
+    if not os.path.isfile(os.path.join(ROOT, MARKER)):
+        fail(f"the backup root {ROOT} has no {MARKER} marker; if this is the right folder, touch that file")
+    return ROOT
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--prune"]:
+        sys.exit(0 if report_prune(the_root()) else 1)
+    if args == ["--dedupe"]:
+        dedupe(the_root())
+        return
+    tag = ""
+    if args[:1] == ["--tag"]:
+        if len(args) < 2:
+            sys.exit(__doc__)
+        tag = "".join(c for c in args[1] if c.isalnum() or c in "-_")[:40]
+        args = args[2:]
+    if not args or args[0] in ("-h", "--help"):
+        print(__doc__)
+        sys.exit(0 if args else 1)
+    root = the_root()
+    real_root = os.path.realpath(root)
+    sources = [os.path.abspath(a) for a in args]
+    for s in sources:
+        if not os.path.lexists(s):
+            fail(f"{s} does not exist")
+        if not os.path.exists(s):
+            fail(f"{s} is a link that points to nothing")
+        real = os.path.realpath(s)
+        if inside(s, root) or inside(real, real_root):
+            fail(f"{s} is inside the backup root")
+        if inside(real_root, real):
+            fail(f"{s} holds the backup root")
+    folder = new_folder(root, tag)
+    lines = {}
+    for s in sorted(set(sources), key=lambda p: (p.count(os.sep), p)):  # a folder before what lies in it
+        target = folder + s
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.islink(target):
+            os.remove(target)  # kept as a link inside a folder copied before, and now asked for by itself
+        if not os.path.lexists(target):
+            done = subprocess.run(["cp", "-cRpH", s, target], capture_output=True, text=True)
+            if done.returncode:
+                fail(f"copy of {s} failed: {done.stderr.strip()[:300]}")
+        want, have = measure(s), measure(target)
+        if want[:2] != have[:2]:
+            fail(f"{s} has {want[0]} files, {want[1]} bytes; the copy has {have[0]} files, {have[1]} bytes")
+        lines[s] = f"ok | {s} | {have[0]} files | {have[1]} bytes"
+        if want[2]:
+            lines[s] += f" | {want[2]} socket{'s' if want[2] > 1 else ''} left out"
+        if os.path.islink(s):
+            lines[s] += f" | link to {os.path.realpath(s)}"
+    for s in sources:
+        print(lines[s])
+    report_prune(root)  # a backup that is made stays valid when an old one cannot be removed
+    print(folder)
+
+
+if __name__ == "__main__":
+    main()

@@ -99,7 +99,7 @@ Good choices:
 
 ## 4. Ask once
 
-One message to the user: the plan in short, your recommendation on the old prompt, the models you propose, the context limit (120,000 tokens unless they want another), and every `kept` or `missing:` line that makes this host differ from the author's. `full` installs the hooks for Claude Code, OpenCode and Pi ([hooks/README.md](hooks/README.md)); with `apply` they are optional.
+One message to the user: the plan in short, your recommendation on the old prompt, the models you propose, the context limit (120,000 tokens unless they want another), and every `kept` or `missing:` line that makes this host differ from the author's. `full` installs the hooks for Claude Code, OpenCode and Pi ([hooks/README.md](hooks/README.md)); with `apply` they are optional. The installer stops on a backup folder that holds files and no `.safe-backup` marker; if the user wants that folder, run `touch <folder>/.safe-backup`, after telling them that folders in it whose name starts with a date more than 7 days back will then be removed.
 
 ## 5. Single parts with `apply`
 
@@ -128,11 +128,11 @@ The flow runs without any plugin. The author also uses `paseo-smart-session` (np
 
 ## Without Python
 
-Replace the three `{{...}}` names in `flow/core.md` and `flow/lead.md` (`FLOW_DIR`: where you put the `flow` folder, for example `~/.paseo/flow` as an absolute path; `BACKUP_DIR`: any folder outside the project; `CONTEXT_CAP`: 120000). Copy the `flow` folder there, make the files in `flow/bin` executable, then put the text of `core.md` into the host setting "Append system prompt" and create the profiles of `profiles/profiles.json` under Settings, Host, Agent profiles.
+Replace the three `{{...}}` names in `flow/core.md` and `flow/lead.md` (`FLOW_DIR`: where you put the `flow` folder, for example `~/.paseo/flow` as an absolute path; `BACKUP_DIR`: any folder outside the project; `CONTEXT_CAP`: 120000). `BACKUP_DIR` is also in `flow/bin/safe-backup`; create that folder with an empty file `.safe-backup` in it. Copy the `flow` folder there, make the files in `flow/bin` executable, then put the text of `core.md` into the host setting "Append system prompt" and create the profiles of `profiles/profiles.json` under Settings, Host, Agent profiles.
 
 # Edit this repo
 
-- `flow/core.md` is paid for by every request of every agent. Keep it under 2,500 tokens (characters / 4). A rule for one situation belongs in a playbook.
+- `flow/core.md` is paid for by every request of every agent. Keep it under 3,000 tokens (characters / 4). A rule for one situation belongs in a playbook.
 - One rule in one place. Do not repeat a rule of `core.md` in `lead.md` or a profile note.
 - Numbers in `flow/lead.md` section 1 are enforced by `hooks/claude/paseo-lead-read-budget.py`; change both.
 - A change to a rule also updates `docs/guide.md` and `docs/guide.vi.md`. English and Vietnamese pages say the same.

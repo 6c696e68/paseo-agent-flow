@@ -4,7 +4,7 @@
 
 Một quy trình làm việc dựng sẵn cho các AI agent lập trình chạy trong [Paseo](https://paseo.sh). Bạn chỉ nói chuyện với một agent là Lead. Việc nhỏ thì Lead tự làm, việc lớn thì giao cho các agent chuyên trách, cho một agent không tham gia viết code kiểm tra lại, rồi báo cáo cho bạn.
 
-Quy trình này được thiết kế để tốn ít quota. Phần luật mà agent nào cũng phải mang chỉ khoảng 2.500 token. Phần còn lại nằm trong các file, chỉ đọc khi cần.
+Quy trình này được thiết kế để tốn ít quota. Phần luật mà agent nào cũng phải mang chỉ khoảng 3.000 token. Phần còn lại nằm trong các file, chỉ đọc khi cần.
 
 ## Cài đặt: để AI của bạn làm
 
@@ -81,7 +81,7 @@ Số liệu lấy từ một máy Paseo dùng thật: 30 ngày, khoảng 1.000 p
 
 - **Tốn nhất là phiên dài.** 10% phiên lớn nhất chiếm 73% chi phí. Mỗi lượt gọi đều đọc lại toàn bộ cuộc trò chuyện, nên phần cũ bị tính tiền hết lần này đến lần khác.
 - **Vì vậy quy trình cắt phiên sớm.** Ticket mới thì dùng builder mới. Agent con vượt 120.000 token thì thay bằng phiên mới thay vì gọi lại. Tính lại nhật ký cũ với giới hạn này thì chi phí giảm 26 đến 32%. Đây là con số ước tính, chưa phải kết quả đo sau khi dùng.
-- **Luật chung ngắn, chi tiết đọc khi cần.** Phần luôn phải nạp giảm từ khoảng 7.400 token xuống khoảng 2.500. Lúc đầu là 1.700; phần thêm là các luật buộc builder tự chứng minh kết quả.
+- **Luật chung ngắn, chi tiết đọc khi cần.** Phần luôn phải nạp giảm từ khoảng 7.400 token xuống khoảng 3.000. Lúc đầu là 1.700; phần thêm là các luật buộc builder tự chứng minh kết quả.
 - **Ít agent hơn.** 58% phiên do người dùng mở chỉ có tối đa 10 lượt gọi model, nên đường mặc định không gọi thêm agent nào.
 
 Bạn có thể xem số liệu của chính mình bằng `python3 tools/usage_report.py`, nếu có cài plugin paseo-stats.
@@ -94,7 +94,7 @@ Bạn có thể xem số liệu của chính mình bằng `python3 tools/usage_r
 | [flow/core.md](flow/core.md) | Prompt mà mọi agent đều nhận: luật chung, mỗi vai trò một khối, cách Lead chọn đường |
 | [flow/lead.md](flow/lead.md) | Sổ tay của Lead cho đường Team |
 | [flow/playbooks/](flow/playbooks) | Các tình huống ít gặp: xử lý sự cố, worktree, chạy khi vắng người, nghiên cứu, bản đồ tính năng |
-| [flow/bin/](flow/bin) | `heavy` xếp hàng bộ test, build và trình duyệt theo RAM đo được; `ui-check.py` kiểm tra màn hình; `flow-report.py` cho biết một việc theo đội tốn bao nhiêu |
+| [flow/bin/](flow/bin) | `heavy` xếp hàng bộ test, build và trình duyệt theo RAM đo được; `ui-check.py` kiểm tra màn hình; `flow-report.py` cho biết một việc theo đội tốn bao nhiêu; `packet-lint.py` kiểm lint gói tin, chạy bằng tay; `safe-backup` sao chép dữ liệu và file env đi trước lần ghi đầu tiên; `claude-codemode` mở Claude Code với Code Mode bật; `claude-lean` mở Claude Code cho agent con với ngữ cảnh nhỏ hơn |
 | [profiles/](profiles) | Mười profile agent, và model tác giả dùng cho từng profile |
 | [rules/](rules) | File luật chung và các agent OpenCode chạy cùng quy trình |
 | [hooks/](hooks) | Bộ chặn tùy chọn, ép một số luật trong Claude Code, OpenCode và Pi |

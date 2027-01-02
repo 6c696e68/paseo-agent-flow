@@ -8,16 +8,16 @@ Các prompt trong [`flow/`](../flow) chính là bộ luật. Trang này giải t
 
 | Agent | Nạp | Khoảng |
 |---|---|---|
-| Mọi agent con | `core.md` | 2.500 token |
-| Lead khi làm việc nhỏ | `core.md` | 2.500 token |
-| Lead khi có đội | `core.md` và `lead.md` | 6.400 token |
+| Mọi agent con | `core.md` | 3.000 token |
+| Lead khi làm việc nhỏ | `core.md` | 3.000 token |
+| Lead khi có đội | `core.md` và `lead.md` | 7.800 token |
 | Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 430 token |
 
 Agent biết mình là ai nhờ tin nhắn đầu tiên. Nếu tin đó bắt đầu bằng `role:` hoặc `accept:` thì nó là agent con. Nếu không, nó là Lead. Cách này đúng với mọi kiểu mở phiên, kể cả khi không chọn profile.
 
 ## Gói tin
 
-Lead gửi đi một gói tin và nhận về một gói tin. Hai chiều dùng chung các mục, mục nào trống thì bỏ.
+Lead gửi đi một gói tin và nhận về một gói tin. Hai chiều dùng chung các mục, mục nào trống thì bỏ. Gói tin viết bằng tiếng Anh: ticket yêu cầu công việc, báo cáo trả lời và mở đầu bằng `status:`.
 
 ```text
 role: peer
@@ -57,6 +57,10 @@ unknowns: the API returns the end date without a time zone; read as shop time
 
 Reviewer chỉ được chặn khi có luật đã viết ra bị vi phạm, hoặc có lỗi thật. Nhờ vậy số vòng sửa ít đi. Sau ba vòng, Lead sẽ hỏi bạn.
 
+Ticket ở khu vực rủi ro được thêm một lần soát trước khi builder đầu tiên bắt đầu. Một Reviewer-strict đọc riêng bộ luật và yêu cầu của việc, mỗi việc một lần, và tìm một chuỗi sự kiện vẫn đi đúng mọi luật mà cuối cùng tiền, quyền truy cập hay dữ liệu vẫn sai. Lần này tốn khoảng 60K token. Mỗi blocker làm viết lại đúng luật nó nêu, kèm một ca; lần soát không sinh thêm ticket hay luật riêng nào.
+
+Những gì reviewer thấy ngoài ticket thì chờ ticket sau, không trả lại builder: một ca mà luật chưa hề nêu là `new case`, một khác biệt nhỏ về hình ảnh là `polish`. Cả hai được gom vào một ticket chung cho mọi màn hình của cùng khuôn, sau khi các ticket theo khuôn đó đã đóng.
+
 ## Luật về ngữ cảnh
 
 Mỗi lượt gọi model đều gửi lại toàn bộ cuộc trò chuyện. Phần đã lưu cache thì rẻ, nhưng lượt nào cũng phải trả. Vì vậy ngữ cảnh cũ là khoản tốn nhất.
@@ -84,17 +88,21 @@ Cả hai tin phải gửi theo kiểu mặc định. Với `activeTurnBehavior: 
 
 ## Chứng minh trước khi review
 
-Builder chứng minh từng luật được đánh số trong ticket bằng một test hoặc một lần kiểm tra, và cố ý phá luật rủi ro nhất một lần để thấy test báo lỗi. Màn hình được chạy thử trong trình duyệt thật trước khi reviewer xem. Nếu nhiều ticket theo cùng một khuôn, ticket đầu tiên được làm và review riêng, rồi các lỗi của nó thành luật cho những ticket sau.
+Builder chứng minh từng luật được đánh số trong ticket bằng một test hoặc một lần kiểm tra, và cố ý phá luật rủi ro nhất một lần để thấy test báo lỗi, trên một bản sao được trả lại như cũ sau đó. Mỗi luật nêu các ca của mình, một đến bốn đầu vào cùng điều phải thấy được; `never` hay `always` mà không có ca thì chưa phải là luật. Màn hình được chạy thử trong trình duyệt thật trước khi reviewer xem. Nếu nhiều ticket theo cùng một khuôn, ticket đầu tiên được làm và review riêng, rồi các lỗi của nó thành luật cho những ticket sau.
 
 ## Công cụ
 
-Cả ba nằm trong `flow/bin`, và tự giải thích khi chạy với `--help`.
+Bảy công cụ nằm trong `flow/bin`; các công cụ viết bằng Python tự giải thích khi chạy với `--help`. Một cái là mạng an toàn: trước lần ghi đầu tiên trong workspace có dữ liệu hay file env mà repo không tạo lại được, Lead chạy `safe-backup` một lần và ghi tên thư mục sao lưu vào mục constraints của mọi packet.
 
 | Công cụ | Việc |
 |---|---|
 | `heavy '<lệnh>'` | Cho bộ test, build hoặc trình duyệt chạy khi lượng RAM đo được còn đủ, ai đến trước chạy trước, tính chung mọi agent. Không phải cấu hình gì. `heavy --report` cho xem hàng đợi |
-| `ui-check.py` | Mở các trang ở nhiều bề rộng và giao diện sáng tối, thao tác theo một file JSON nhỏ, báo đạt hay lỗi. Cần Playwright |
+| `ui-check.py` | Mở các trang ở nhiều bề rộng và giao diện sáng tối, thao tác theo một file JSON nhỏ, báo đạt hay lỗi. Đợt quét từ hai trang trở lên ghép phần đầu các trang cạnh nhau thành một ảnh. Cần Playwright |
 | `flow-report.py <id của Lead>` | Số lượt gọi, token, lượt chạy không và kết quả review của một việc theo đội |
+| `packet-lint.py` | Kiểm lint gói tin ticket theo những luật trong `lead.md` mà máy kiểm tra được. Công cụ Lead có thể tự chạy tay; không gì gọi nó tự động |
+| `safe-backup` | Sao chép dữ liệu và file env mà repo không tạo lại được vào thư mục có dấu thời gian, so sánh kích thước và xóa bản sao lưu cũ hơn 7 ngày. Cần lệnh `cp` của macOS (`cp -c`); với `cp` khác nó dừng và không ghi gì |
+| `claude-codemode` | Mở Claude Code với Code Mode bật, cho các host nói chuyện với Agent SDK |
+| `claude-lean` | Mở Claude Code cho agent con với ngữ cảnh cố định nhỏ hơn, vì mỗi lượt gọi đều đọc lại nó |
 
 ## Các playbook
 

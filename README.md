@@ -4,7 +4,7 @@ English | [Tiếng Việt](README.vi.md)
 
 A ready-made way of working for AI coding agents in [Paseo](https://paseo.sh). You talk to one agent, the Lead. It does small jobs alone, sends large ones to specialised agents, has the result checked by an agent that did not build it, and reports back.
 
-It is built to use little quota. The rules every agent carries are about 2,500 tokens. Everything else is a file that is read only when needed.
+It is built to use little quota. The rules every agent carries are about 3,000 tokens. Everything else is a file that is read only when needed.
 
 ## Install: let your AI do it
 
@@ -81,7 +81,7 @@ These numbers come from one real Paseo host: 30 days, about 1,000 sessions, abou
 
 - **Long sessions are the cost.** The largest 10% of sessions made 73% of the cost. Every request re-reads the whole conversation, so old context is paid for again and again.
 - **So the flow cuts sessions early.** A new ticket gets a new builder, and a child over 120,000 tokens is replaced instead of resumed. Replaying the log with that limit costs 26 to 32% less. That is an estimate, not a measured result.
-- **Small rules for everyone, details on demand.** The always-loaded prompt went from about 7,400 tokens to about 2,500. It was 1,700 at first; the rest are rules that make builders prove their work.
+- **Small rules for everyone, details on demand.** The always-loaded prompt went from about 7,400 tokens to about 3,000. It was 1,700 at first; the rest are rules that make builders prove their work.
 - **Fewer agents.** 58% of the sessions started by the user had at most 10 requests, so the default route launches no other agent.
 
 Check your own numbers with `python3 tools/usage_report.py`, if you use the paseo-stats plugin.
@@ -94,7 +94,7 @@ Check your own numbers with `python3 tools/usage_report.py`, if you use the pase
 | [flow/core.md](flow/core.md) | The prompt every agent gets: shared rules, one block per role, the Lead's routing |
 | [flow/lead.md](flow/lead.md) | Lead playbook for the team route |
 | [flow/playbooks/](flow/playbooks) | Rare cases: recovery, worktree, unattended, research, feature map |
-| [flow/bin/](flow/bin) | `heavy` queues test suites, builds and browsers by measured memory; `ui-check.py` checks screens; `flow-report.py` shows what one team task cost |
+| [flow/bin/](flow/bin) | `heavy` queues test suites, builds and browsers by measured memory; `ui-check.py` checks screens; `flow-report.py` shows what one team task cost; `packet-lint.py` lints a packet, run by hand; `safe-backup` copies data and env files away before the first write; `claude-codemode` starts Claude Code with Code Mode on; `claude-lean` starts Claude Code for children with a smaller context |
 | [profiles/](profiles) | The ten agent profiles, and the models the author uses for them |
 | [rules/](rules) | The global rule files and OpenCode agents that run next to the flow |
 | [hooks/](hooks) | Optional guards that enforce some rules in Claude Code, OpenCode and Pi |

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -21,7 +22,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 FLOW_SRC = REPO_ROOT / "flow"
-FLOW_TOOLS = ("heavy", "ui-check.py", "flow-report.py", "claude-codemode")
+FLOW_TOOLS = ("heavy", "ui-check.py", "flow-report.py", "claude-codemode", "claude-lean", "packet-lint.py", "safe-backup")
 PROFILES_SRC = REPO_ROOT / "profiles" / "profiles.json"
 HOOKS_SRC = REPO_ROOT / "hooks"
 
@@ -32,6 +33,7 @@ LEGACY_MANIFEST_VERSION = 1
 MANIFEST_VERSION = 2
 DEFAULT_CONTEXT_CAP = 120000
 DEFAULT_BACKUP_DIR = "~/.local/share/agent-safety-backups"
+BACKUP_MARKER = ".safe-backup"
 MODEL_FIELDS = ("provider", "model", "modeId", "thinkingOptionId", "options")
 CLAUDE_MATCHER = (
     r"^(Read|AskUserQuestion|ExitPlanMode|EnterPlanMode|Bash|Grep|Agent|Task|"
@@ -197,6 +199,43 @@ def backup_sources(backup_root, sources):
         if created:
             shutil.rmtree(destination, ignore_errors=True)
         fail("backup failed: %s" % exc)
+
+
+def plan_backup_root(root, ismount=os.path.ismount):
+    """What makes root a backup root: "create", "mark" or None. Stops on what it may not take."""
+    parts = root.parts
+    if len(parts) > 2 and parts[1] == "Volumes":
+        volume = os.path.join(os.sep, *parts[1:3])
+        if not ismount(volume):
+            fail("the backup root %s is not there: %s is not mounted" % (root, volume))
+    marker = root / BACKUP_MARKER
+    try:
+        if not root.exists():
+            return "create"
+        if not root.is_dir() or marker.is_file():
+            return None  # a root that is no folder makes the installer's own backup fail
+        if any(root.iterdir()):
+            fail(
+                "the backup root %s holds files and has no %s marker; an existing folder "
+                "is taken only after `touch %s`, and folders in it whose name starts with "
+                "a date more than 7 days back will then be removed"
+                % (root, BACKUP_MARKER, shlex.quote(str(marker)))
+            )
+    except OSError as exc:
+        fail("cannot read the backup root %s: %s" % (root, exc.strerror or exc))
+    return "mark"
+
+
+def make_backup_root(root, action):
+    try:
+        if action == "create":
+            missing = [path for path in (root, *root.parents) if not path.exists()]
+            for folder in reversed(missing):
+                folder.mkdir(mode=0o700)
+                folder.chmod(0o700)
+        (root / BACKUP_MARKER).touch(mode=0o600)
+    except OSError as exc:
+        fail("cannot create the backup root %s: %s" % (root, exc.strerror or exc))
 
 
 def atomic_write_bytes(path, data, mode=None):
@@ -624,10 +663,15 @@ def plan_flow_files(flow_dir, backup_dir, context_cap):
             }
         )
     for name in FLOW_TOOLS:
+        data = read_bytes(FLOW_SRC / "bin" / name, "flow tool")
+        if name == "safe-backup":
+            # the inside of a Python string: a quote or backslash in the path stays text
+            value = json.dumps(str(backup_dir), ensure_ascii=False)[1:-1]
+            data = data.replace(b"{{BACKUP_DIR}}", value.encode("utf-8"))
         ops.append(
             {
                 "path": flow_dir / "bin" / name,
-                "data": read_bytes(FLOW_SRC / "bin" / name, "flow tool"),
+                "data": data,
                 "new_mode": 0o755,
                 "label": "bin/" + name,
             }
@@ -982,6 +1026,7 @@ def compute_apply(args, paths):
         old_manifest = {}
     if flow_dir.exists() and not flow_dir.is_dir():
         fail("flow path is not a directory: %s" % flow_dir)
+    backup_root_action = plan_backup_root(backup_dir)
 
     daemon_old = config.get("daemon", {})
     old_prompt = daemon_old.get("appendSystemPrompt", "")
@@ -1135,12 +1180,14 @@ def compute_apply(args, paths):
         or flow_removed
         or hooks_changed
         or manifest_changed
+        or backup_root_action is not None
     )
 
     return {
         "home": home,
         "user_home": user_home,
         "backup_dir": backup_dir,
+        "backup_root_action": backup_root_action,
         "config_path": config_path,
         "flow_dir": flow_dir,
         "manifest_path": manifest_path,
@@ -1180,6 +1227,15 @@ def describe_state(state):
     lines = []
     lines.append("home: %s" % state["home"])
     lines.append("config: %s" % state["config_path"])
+    if state["backup_root_action"]:
+        lines.append(
+            "backup root %s: %s %s"
+            % (
+                state["backup_dir"],
+                "create with" if state["backup_root_action"] == "create" else "add",
+                BACKUP_MARKER,
+            )
+        )
     key_changes = config_key_changes(state)
     if key_changes:
         lines.append("config keys: %s" % ", ".join(key_changes))
@@ -1256,6 +1312,8 @@ def run_apply(args, paths):
         print("no changes: config, flow files, hooks and manifest are up to date")
         return 0
 
+    if state["backup_root_action"]:  # before the first backup puts a folder in it
+        make_backup_root(state["backup_dir"], state["backup_root_action"])
     backup_path = backup_sources(state["backup_dir"], state_backup_sources(state))
     state["new_manifest"]["backup"] = str(backup_path)
     print("backup: %s" % backup_path)

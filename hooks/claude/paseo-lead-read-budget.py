@@ -13,7 +13,8 @@ Child agent (has `paseo.parent-agent-id`):
 Root agent = Lead (no `paseo.parent-agent-id` label on its record in ~/.paseo/paseo.db):
   - SCOUT FIRST: on a user turn that asks to analyze/why/check/audit (and names no file),
     every read is refused until a Scout (create_agent in plan mode) has been launched for that message
-  - LEAD READ BUDGET per user turn: 8 reads, 10 files, Read with limit <= 80, no re-read; an image is one read
+  - LEAD READ BUDGET per user turn: 8 reads, 10 files, Read with limit <= 80, no re-read; an image is one read;
+    a whole Read of a file of at most 80 lines is one read (an edit inside a script reads its file that way)
   - free: skill docs, ~/.paseo/flow/*.md and the Lead's own smart-session state file
   - no reads after a send/launch in the same turn (after a send, end the turn)
   - browser tools refused (UI checks are Peer work)
@@ -175,7 +176,31 @@ CHILD_ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode", "EnterPlanMode")
 # Command position only (start, after ; & | ( ` $( do then xargs exec env, optional VAR=x prefixes),
 # so `rg "paseo run" notes.md` is not refused.
 _CMD_POS = r"(?:^|[;&|(`\n]|\$\(|\b(?:do|then|else|xargs|exec|env|time|nohup)\s)\s*(?:\w+=\S*\s+)*(?:\S*/)?"
-PASEO_CLI_DISPATCH = re.compile(_CMD_POS + r"paseo\s+(?:agent\s+)?(?:run|send)\b")
+PASEO_CLI_DISPATCH = re.compile(
+    _CMD_POS + r"paseo\s+(?:agent\s+)?(?:run|send)\b(?!\s+(?:--help|-h)(?:\s|$))"
+)
+# A heredoc with a quoted delimiter is text, not code: a note that mentions the CLI is no launch.
+# Its body stays checked when the heredoc is fed to a shell.
+_HEREDOC = re.compile(r"<<-?\s*(?:'(\w+)'|\"(\w+)\"|\\(\w+))")
+_SHELL_BEFORE = re.compile(r"(?:^|[\s;&|(/])(?:ba|z|da|k)?sh(?:\s+-\S+)*\s*$")
+
+
+def shell_code(cmd):
+    """The command without the bodies of quoted heredocs that no shell reads."""
+    out = []
+    end = None
+    for line in cmd.split("\n"):
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        out.append(line)
+        m = _HEREDOC.search(line)
+        if m and not _SHELL_BEFORE.search(line[: m.start()]):
+            end = m.group(1) or m.group(2) or m.group(3)
+    return "\n".join(out)
+
+
 REPORT_RULE = (
     "End your turn with the packet as your final message (IO keys, max 3000 characters, no tool call after it); "
     "the finish notification delivers it to Lead. Children never send."
@@ -349,15 +374,28 @@ def scan_transcript(transcript_path):
     try:
         with open(transcript_path, "rb") as f:
             for raw in f:
-                if b'"type":"user"' not in raw and b'"type": "user"' not in raw:
+                if (
+                    b'"type":"user"' not in raw
+                    and b'"type": "user"' not in raw
+                    and b'"queued_command"' not in raw
+                ):
                     continue
                 try:
                     d = json.loads(raw)
                 except Exception:
                     continue
-                if d.get("type") != "user":
+                if d.get("type") == "attachment":
+                    # A message that arrived while Lead was still working (a child's finish
+                    # notification, a user message) is stored as a queued command, not as a
+                    # user record. It is a new turn all the same: reads resume after it.
+                    a = d.get("attachment") or {}
+                    if a.get("type") != "queued_command":
+                        continue
+                    c = a.get("prompt")
+                elif d.get("type") != "user":
                     continue
-                c = (d.get("message") or {}).get("content")
+                else:
+                    c = (d.get("message") or {}).get("content")
                 text = None
                 if isinstance(c, str):
                     text = c
@@ -424,6 +462,24 @@ def _fsize(x):
         return 0
 
 
+WHOLE_FILE_BYTES_PER_LINE = 200
+
+
+def whole_file_limit(path, max_range):
+    """Lines of a file that fits in one range, else None.
+
+    An edit inside a script reads its file whole, with no limit. A file of at most one range is one range,
+    so that Lead can make the fix of a few lines that lead.md section 6 gives it."""
+    try:
+        if os.path.getsize(path) > max_range * WHOLE_FILE_BYTES_PER_LINE:
+            return None
+        with open(path, "rb") as f:
+            lines = sum(1 for _ in f)
+    except OSError:
+        return None
+    return lines if 0 < lines <= max_range else None
+
+
 # ---------- main ----------
 def main():
     agent_id = os.environ.get("PASEO_AGENT_ID", "").strip()
@@ -453,7 +509,7 @@ def main():
         return 0  # unknown agent: fail open
     parent_id = (rec.get("labels") or {}).get("paseo.parent-agent-id")
     cmd = tin.get("command") if tool == "Bash" else None
-    if isinstance(cmd, str) and PASEO_CLI_DISPATCH.search(cmd):
+    if isinstance(cmd, str) and PASEO_CLI_DISPATCH.search(shell_code(cmd)):
         if parent_id:
             deny(
                 "REPORT: a child never runs `paseo run` or `paseo send`. "
@@ -548,12 +604,18 @@ def main():
         max_range = ANALYSIS_MAX_RANGE if is_analysis(real_text) else MAX_RANGE
         offset = tin.get("offset", 0)
         image = fpath.lower().endswith(IMAGE_EXT)  # a screenshot is one read; it has no lines
-        if not image and (not isinstance(limit, int) or limit <= 0 or limit > max_range):
+        whole = None
+        if not image and limit is None and not offset:
+            whole = whole_file_limit(fpath, max_range)
+        if not image and whole is None and (not isinstance(limit, int) or limit <= 0 or limit > max_range):
             deny(
-                "Read must set offset and limit with limit <= %d lines (got %r)."
+                "Read must set offset and limit with limit <= %d lines (got %r). "
+                "To change a few named lines of a longer file yourself (lead.md section 6), "
+                "patch them in one shell command; that is not a read."
                 % (max_range, limit)
             )
-        rng = "%s:%s:%s" % (fpath, offset, limit)
+        # a second edit of the same small file in one turn reads it again: counted, not refused
+        rng = None if whole else "%s:%s:%s" % (fpath, offset, limit)
     elif tool == "Grep":
         if (tin.get("output_mode") or "files_with_matches") == "content":
             is_read = True

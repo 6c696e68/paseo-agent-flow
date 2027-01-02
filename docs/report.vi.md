@@ -115,3 +115,38 @@ Chưa thử:
 - **Model.** Hãy cho Peer-strong và Reviewer-strict dùng model khác với Peer và Reviewer. Nếu giống nhau, kiểm tra nghiêm ngặt chỉ là cùng một đôi mắt nhìn thêm lần nữa.
 - **Quota thứ hai.** Nếu mọi agent con dùng chung một gói, cả đội sẽ dừng khi gói đó cạn.
 - **Công cụ.** Mỗi MCP server kết nối vào sẽ thêm phần mô tả công cụ vào prompt đầu tiên của mọi agent. Trên máy này, lượt gọi đầu của phần lớn phiên có 22.000 đến 50.000 token, tùy công cụ lập trình (agent con trong bài thử ở trên nằm ở đầu thấp). Con số đó lớn hơn hẳn bộ luật này. Hãy gỡ những server bạn không dùng.
+
+## Đợt tinh chỉnh, 2027-01-01 đến 2027-01-02
+
+Sau bản báo cáo ở trên, quy trình được tinh chỉnh và đo lại một lần nữa.
+
+Mọi số dưới đây đến từ phòng thí nghiệm: một nhiệm vụ (một hộp thoại thay đổi số dư, với backend thay thế), cùng prompt và cùng bộ dữ liệu cố định cho mọi chuỗi. Chưa có lần chạy trên dự án thật nào được đo với quy trình đã tinh chỉnh. "K" = nghìn token, tính theo giá (cache đọc 0.1, cache ghi 1.25, input 1, output 5), cộng cho Lead và mọi agent con của chuỗi.
+
+| quy trình | số chuỗi | chi phí từng chuỗi | trung bình | phút |
+|---|---|---|---|---|
+| trước đợt tinh chỉnh | 3 | 1778K, 2913K, 1976K | 2222K | 55, 106, 65 |
+| đã tinh chỉnh, không có lần soát luật | 4 | 1024K, 1274K, 1365K, 1079K | 1186K (-47%) | 27, 28, 28, 18 |
+| đã tinh chỉnh, có lần soát luật cho ticket RISK (bản công bố) | 3 | 1765K, 1912K, 1859K | 1845K (-17%) | 34, 32, 34 |
+
+- Mỗi chuỗi đã tinh chỉnh mà không có lần soát đều rẻ hơn mọi chuỗi trước đó (kiểm tra chính xác 1/35 = 0.029).
+- Số lần chạy trình duyệt mỗi chuỗi: 30, 49, 44 trước; 15, 23, 13, 14 sau khi tinh chỉnh. Số lần lỗi: 23, 28, 23 trước; 8, 14, 4, 7 sau.
+- Một nhiệm vụ không có khu vực RISK (một trang hoàn tiền) đi đường TEAM: 495K, 398K, 479K; không có lần soát luật nào được khởi chạy ở đó.
+
+Chất lượng, mỗi build được một reviewer nghiêm ngặt mới chấm bằng một packet trung lập:
+
+| thước đo | trước | đã tinh chỉnh, không soát | đã tinh chỉnh, có lần soát luật |
+|---|---|---|---|
+| build có bằng chứng gửi hai lần yêu cầu về tiền | 3 trên 3 | 4 trên 4 | 0 trên 3, mỗi build hai lượt review |
+| blocker khác, lượt review đầu | 3, 4, 4 | 2, 2, 1, 0 | 2, 2, 2 |
+| các bài kiểm tra ẩn của phòng thí nghiệm | 33 hoặc 34 trên 34, 2 trên 2 | như vậy | như vậy |
+
+- 0 trên 3 so với 7 trên 7 khi không có lần soát: kiểm tra chính xác 1/120 = 0.008. Lần soát tốn khoảng 57K mỗi nhiệm vụ.
+- Một dạng dài hơn của lần soát luật đã được thử và bỏ: 1 trên 3 build vẫn còn gửi hai lần, với 1841K, 2068K và 3627K.
+- Lượt review chốt sau vòng sửa đã được thử và bỏ: 3 trên 4 build đã sửa vẫn còn lỗi có bằng chứng, 380K đến 540K mỗi build.
+- Mẫu nhỏ (3 hoặc 4 chuỗi mỗi dòng, một nhiệm vụ): hướng thì rõ, còn con số chính xác có thể dịch chuyển.
+
+Công cụ:
+
+- `ui-check.py` trên 56 ca đáp án đã biết: bản trước đợt tinh chỉnh đúng 2 ca, từ chối 40 ca (những loại bước nó chưa có) và cho 2 kết quả sai; bản công bố đúng 57 trên 57, kể cả trên các trang ghép từ web component.
+- Screen reviewer trên model rẻ: trước các luật này thì 19 trên 19 phiên thật chạy quá 15 phút (trung vị 39) và 17 phiên không hề dùng `ui-check.py`; sau đó 0 trên 14 phiên trong phòng thí nghiệm chạy quá 15 phút (trung vị 4.7).
+- Ca test của sáu công cụ: 131 trước, 330 giờ. Lỗi gài mà các bộ test phát hiện được: lead hook 93 -> 182 trên 206, flow-report 88 -> 188 trên 247, safe-backup 63 -> 90 trên 115, packet-lint 45 -> 83 trên 94, heavy 10 -> 26 trên 27, ui-check 205 trên 214 (chưa đo trước đây).

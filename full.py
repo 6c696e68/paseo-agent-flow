@@ -30,7 +30,7 @@ NEEDS = (
     ("opencode", "signed in to OpenCode Go: Scout, Scout-analyze, Peer, Secretary"),
     ("pi", "signed in to OpenCode Go: Researcher, Reviewer-ui"),
     ("sqlite3", "the OpenCode and Pi hooks"),
-    ("jq", "Claude Code Mode, the Lead's provider"),
+    ("jq", "the providers claude-codemode and claude-lean"),
     ("git", "everything"),
 )
 MISSING = object()
@@ -99,6 +99,14 @@ def changes(args, paths, old):
             "label": "Claude (Code Mode)",
             "description": "Claude Code with experimental Code Mode on",
             "command": [str(flow / "bin" / "claude-codemode")],
+            "env": window,
+            "paseoTools": {"enabled": True},
+        }, False),
+        (["agents", "providers", "claude-lean"], {
+            "extends": "claude",
+            "label": "Claude (lean)",
+            "description": "Claude Code with a smaller context, for child agents",
+            "command": [str(flow / "bin" / "claude-lean")],
             "env": window,
             "paseoTools": {"enabled": True},
         }, False),
