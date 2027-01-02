@@ -126,6 +126,19 @@ class FullTests(InstallerTestBase):
         self.assertEqual(self.read_json(self.config_path)["daemon"]["agentProfiles"], [mine])
         self.assertEqual(agent.read_text(), "mine")
 
+    def test_full_records_the_mounts_and_tells_a_folder_it_does_not_rename(self):
+        self.start({})
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        copy = self.backups / "20000101-000000" / str(self.config_path).lstrip("/")
+        copy.parent.mkdir(parents=True)
+        copy.write_text("{}", encoding="utf-8")
+        line = "not renamed: 1 (20000101-000000)"
+        self.assertIn(line, self.run_install("full", "--dry-run").stdout)
+        self.assertIn(line, self.run_install("full").stdout)
+        self.assertIsInstance(self.read_json(self.home / "flow" / "install.json")["backup_mounts"], list)
+        self.assertNotIn(line, self.run_install("full", "--dry-run").stdout)
+
     def test_dry_run_writes_nothing(self):
         self.start({})
         before = self.snapshot()

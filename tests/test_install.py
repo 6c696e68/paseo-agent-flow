@@ -926,7 +926,7 @@ class DefectFixTests(InstallerTestBase):
         manifest_path = self.home / "flow" / "install.json"
         full = self.read_json(manifest_path)
         for key in list(full.keys()):
-            if key == "version":
+            if key in ("version", "backup_mounts"):  # an earlier install has no backup_mounts
                 continue
             broken = {k: v for k, v in full.items() if k != key}
             self.write_json(manifest_path, broken)
@@ -1664,6 +1664,223 @@ class BackupRootStopTests(InstallerTestBase):
                 self.assertTrue((self.backups / ".safe-backup").is_file())
                 if command != "uninstall":
                     self.run_install("uninstall")
+
+
+class MountRecordTests(InstallerTestBase):
+    """backup_mounts: the mount points a backup root was on. A mount is what ismount says, never a real one."""
+
+    def setUp(self):
+        super().setUp()
+        self.disk = self.root / "disk"
+        self.disk.mkdir()
+        self.write_json(self.config_path, {})
+
+    def run_mounted(self, command, *extra, mounted=()):
+        code = ("import os, sys, install; points = sys.argv[1].split(os.pathsep); "
+                "os.path.ismount = lambda p: str(p) in points; install.FSTAB = install.MOUNTS = os.devnull; "
+                "sys.exit(install.main(sys.argv[2:]))")
+        return subprocess.run(
+            [sys.executable, "-c", code, os.pathsep.join(map(str, mounted)), command, "--home", str(self.home),
+             "--user-home", str(self.user_home), "--backup-dir", str(self.backups), "--no-reload", *extra],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+
+    def ok(self, command, *extra, mounted=()):
+        proc = self.run_mounted(command, *extra, mounted=mounted)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout
+
+    @property
+    def manifest_path(self):
+        return self.home / "flow" / "install.json"
+
+    def recorded(self):
+        return self.read_json(self.manifest_path)["backup_mounts"]
+
+    def set_recorded(self, value):
+        manifest = self.read_json(self.manifest_path)
+        manifest.pop("backup_mounts", None)
+        if value is not None:
+            manifest["backup_mounts"] = value
+        self.write_json(self.manifest_path, manifest)
+
+    def check_stops(self):
+        before = self.snapshot()
+        existed = self.backups.exists()
+        for command, extra in (("plan", ()), ("apply", ()), ("full", ()), ("full", ("--dry-run",)), ("uninstall", ())):
+            with self.subTest(command=command, extra=extra):
+                proc = self.run_mounted(command, *extra)
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("the backup root %s is not there: %s is not mounted; mount it or choose another "
+                              "root with --backup-dir" % (self.backups, self.disk), proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.backups.exists(), existed)
+
+    def test_the_mount_is_recorded_once_and_the_root_stops_when_it_is_gone(self):
+        self.backups = self.disk / "b"
+        self.ok("full", mounted=(self.disk,))
+        self.assertEqual(self.recorded(), [str(self.disk)])
+        shutil.rmtree(self.backups)  # what an unmounted disk looks like
+        self.check_stops()
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        self.check_stops()
+        self.backups = self.root / "other"
+        self.ok("apply")
+        self.assertEqual(self.recorded(), [str(self.disk)])
+        self.backups = self.disk / "b"
+        self.check_stops()
+        self.ok("apply", mounted=(self.disk,))
+        self.assertEqual(self.recorded(), [str(self.disk)])
+
+    def test_a_root_that_is_the_recorded_mount_point_stops(self):
+        self.ok("apply")
+        self.set_recorded([str(self.disk)])
+        self.backups = self.disk
+        self.check_stops()
+
+    def test_without_a_recorded_mount_the_root_is_created_with_the_note(self):
+        self.backups = self.disk / "b"
+        for value in (None, []):
+            with self.subTest(value=value):
+                self.ok("apply")
+                self.set_recorded(value)
+                shutil.rmtree(self.backups)
+                self.assertIn("used before and is gone", self.ok("apply"))
+                self.assertTrue((self.backups / ".safe-backup").is_file())
+
+    def test_a_recorded_mount_that_is_no_list_of_absolute_paths_is_refused(self):
+        self.ok("apply")
+        for value in ("/x", ["x"], [""], [1], {}):
+            with self.subTest(value=value):
+                manifest = self.read_json(self.manifest_path)
+                manifest["backup_mounts"] = value
+                self.write_json(self.manifest_path, manifest)
+                before = self.snapshot()
+                proc = self.run_mounted("apply")
+                self.assertEqual(proc.returncode, 1, proc.stdout)
+                self.assertIn("key 'backup_mounts' must be a list of absolute paths", proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_a_manifest_without_the_key_gets_it_once(self):
+        self.ok("apply")
+        self.set_recorded(None)
+        self.ok("apply")
+        self.assertEqual(self.recorded(), [])
+        self.assertIn("no changes", self.ok("apply"))
+
+    def test_a_mount_found_now_is_added_when_nothing_else_differs(self):
+        self.backups = self.disk / "b"
+        self.ok("apply")
+        self.assertEqual(self.recorded(), [])
+        self.assertIn("status: applied", self.ok("apply", mounted=(self.disk,)))
+        self.assertEqual(self.recorded(), [str(self.disk)])
+        self.assertIn("no changes", self.ok("apply", mounted=(self.disk,)))
+
+    def test_the_nearest_mount_is_added_after_the_ones_recorded_before(self):
+        self.backups = self.disk / "inner" / "b"
+        self.ok("apply", mounted=(self.disk,))
+        self.ok("apply", mounted=(self.disk, self.disk / "inner"))
+        self.assertEqual(self.recorded(), [str(self.disk), str(self.disk / "inner")])
+
+    def test_the_backup_root_line_is_printed_once(self):
+        for command, extra in (("apply", ()), ("full", ()), ("full", ("--dry-run",)), ("uninstall", ())):
+            with self.subTest(command=command, extra=extra):
+                if command == "uninstall":
+                    self.ok("apply")
+                    shutil.rmtree(self.backups)
+                else:
+                    self.backups = self.root / (command + "".join(extra))
+                out = self.ok(command, *extra)
+                self.assertEqual(sum(line.startswith("backup root ") for line in out.splitlines()), 1, out)
+
+
+class LeftBackupTests(InstallerTestBase):
+    """The one line about the dated folders that keep their name."""
+
+    LINE = "dated folders with the config file that are not renamed: "
+
+    def setUp(self):
+        super().setUp()
+        self.write_json(self.config_path, {})
+
+    def folder(self, name, with_config=True):
+        target = self.backups / name / str(self.config_path if with_config else self.home / "other").lstrip("/")
+        target.parent.mkdir(parents=True)
+        target.write_text("{}", encoding="utf-8")
+
+    def installed(self, backup="install-20000301-000000", keep_mounts=False):
+        self.run_install("apply")
+        shutil.rmtree(self.backups)
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        path = self.home / "flow" / "install.json"
+        manifest = self.read_json(path)
+        manifest["backup"] = str(self.backups / backup)
+        if not keep_mounts:
+            del manifest["backup_mounts"]
+        self.write_json(path, manifest)
+
+    def told(self, command="plan", *extra):
+        lines = [x for x in self.run_install(command, *extra).stdout.splitlines() if x.startswith(self.LINE)]
+        self.assertLessEqual(len(lines), 1)
+        return lines[0] if lines else None
+
+    def line(self, count, names):
+        return ("%s%d (%s); safe-backup removes each 7 days after its date; to keep one: mv %s/<name> "
+                "%s/install-<name>" % (self.LINE, count, names, self.backups, self.backups))
+
+    def test_a_lone_folder_of_an_install_is_told_and_kept(self):
+        self.installed()
+        self.folder("20000101-000000")
+        expected = self.line(1, "20000101-000000")
+        for command, extra in (("plan", ()), ("full", ("--dry-run",)), ("apply", ())):
+            with self.subTest(command):
+                self.assertEqual(self.told(command, *extra), expected)
+        self.assertTrue((self.backups / "20000101-000000").is_dir())
+
+    def test_the_renamed_folder_is_not_named(self):
+        self.installed(backup="20000301-000000")
+        self.folder("20000301-000000")
+        self.folder("20000101-000000")
+        self.assertEqual(self.told("apply"), self.line(1, "20000101-000000"))
+
+    def test_without_a_manifest_the_line_is_printed(self):
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        self.folder("20000101-000000")
+        self.assertEqual(self.told(), self.line(1, "20000101-000000"))
+
+    def test_a_folder_whose_new_name_is_taken_is_counted(self):
+        self.installed(backup="20000301-000000")
+        self.folder("20000301-000000")
+        self.folder("install-20000301-000000")
+        self.assertEqual(self.told(), self.line(1, "20000301-000000"))
+
+    def test_nothing_left_or_no_config_prints_nothing(self):
+        self.installed()
+        self.assertIsNone(self.told())
+        self.folder("20000101-000000", with_config=False)
+        self.assertIsNone(self.told())
+
+    def test_seven_folders_name_the_five_oldest(self):
+        self.installed()
+        names = ["200001%02d-000000" % day for day in range(1, 8)]
+        for name in reversed(names):
+            self.folder(name)
+        self.assertEqual(self.told(), self.line(7, ", ".join(names[:5]) + " and 2 more"))
+
+    def test_folders_of_one_second_are_ordered_by_number(self):
+        self.installed()
+        for name in ("20000101-000000-10", "20000101-000000-2"):
+            self.folder(name)
+        self.assertEqual(self.told(), self.line(2, "20000101-000000-2, 20000101-000000-10"))
+
+    def test_a_manifest_with_the_key_prints_nothing(self):
+        self.installed(keep_mounts=True)
+        self.folder("20000101-000000")
+        for command, extra in (("plan", ()), ("full", ("--dry-run",)), ("apply", ()), ("full", ())):
+            with self.subTest(command=command, extra=extra):
+                self.assertIsNone(self.told(command, *extra))
 
 
 class UserHomeTests(InstallerTestBase):

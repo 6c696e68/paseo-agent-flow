@@ -250,7 +250,16 @@ def lies_in_folder(root, folder):
     return False
 
 
-def stop_if_not_mounted(root, ismount, fstab):
+def mount_of(root, ismount):
+    """The nearest mount point at or above root, None when that is the top of the tree."""
+    for folder in (root, *root.parents):
+        if folder != folder.parent and ismount(str(folder)):
+            return str(folder)
+    return None
+
+
+def stop_if_not_mounted(root, ismount, fstab, recorded):
+    """recorded: the mount points the manifest remembers a backup root was on."""
     parts = root.parts
     disk = None
     if len(parts) > 2 and parts[1] == "Volumes":
@@ -269,14 +278,21 @@ def stop_if_not_mounted(root, ismount, fstab):
             continue
         if not ismount(str(target)):
             fail("the backup root %s is not there: %s is not mounted" % (root, point))
+    for point in recorded:
+        target = Path(os.path.realpath(point))
+        if (target == resolved or target in resolved.parents) and not ismount(str(target)):
+            fail(
+                "the backup root %s is not there: %s is not mounted; mount it or "
+                "choose another root with --backup-dir" % (root, point)
+            )
 
 
-def plan_backup_root(root, ismount=is_mounted, take_content=False, fstab=None, flow_dir=None):
+def plan_backup_root(root, ismount=is_mounted, take_content=False, fstab=None, flow_dir=None, recorded=()):
     """What makes root a backup root: "create", "mark" or None. Stops on what it may not take.
 
     take_content: a folder with content and no marker is used unmarked instead of stopping.
     """
-    stop_if_not_mounted(root, ismount, FSTAB if fstab is None else fstab)
+    stop_if_not_mounted(root, ismount, FSTAB if fstab is None else fstab, recorded)
     marker = root / BACKUP_MARKER
     try:
         if flow_dir is not None and lies_in_folder(Path(os.path.realpath(root)), Path(flow_dir)):
@@ -341,7 +357,8 @@ def stamp_time(stamp):
 
 
 def plan_backup_renames(root, value, config_path):
-    """(old, new) paths of the backups of earlier installs that safe-backup would remove.
+    """What safe-backup would remove: (old, new) paths of the backups of earlier installs to rename,
+    and the names of the dated folders with the config file that are not renamed, oldest first.
 
     value is the backup the old manifest names. It may name only one of the folders an
     install made, so the others are told by their name and the config file they hold.
@@ -378,7 +395,24 @@ def plan_backup_renames(root, value, config_path):
         if own and any(0 <= (own - t).total_seconds() <= 10 for t in times):
             chosen.add(name)
     pairs = [(folders[name], root / (INSTALL_PREFIX + name)) for name in sorted(chosen)]
-    return [(old, new) for old, new in pairs if not os.path.lexists(new)]
+    renames = [(old, new) for old, new in pairs if not os.path.lexists(new)]
+    renamed = {old.name for old, _ in renames}
+    left = sorted(
+        (name for name in dated if name not in renamed),
+        key=lambda name: (dated[name].group(1), int((dated[name].group(2) or "-0")[1:])),
+    )
+    return renames, left
+
+
+def describe_left_backups(root, names):
+    shown = ", ".join(names[:5])
+    if len(names) > 5:
+        shown += " and %d more" % (len(names) - 5)
+    quoted = shlex.quote(str(root))
+    return (
+        "dated folders with the config file that are not renamed: %d (%s); safe-backup removes each "
+        "7 days after its date; to keep one: mv %s/<name> %s/install-<name>" % (len(names), shown, quoted, quoted)
+    )
 
 
 def rename_backup(rename):
@@ -395,8 +429,10 @@ def prepare_uninstall_backup(paths):
     load_config(paths["config_path"])  # what stops uninstall anyway stops it before these writes
     manifest = load_manifest(paths["flow_dir"], required=True)
     root = paths["backup_dir"]
-    action = plan_backup_root(root, take_content=True, flow_dir=paths["flow_dir"])
-    renames = plan_backup_renames(root, manifest.get("backup"), paths["config_path"])
+    action = plan_backup_root(
+        root, take_content=True, flow_dir=paths["flow_dir"], recorded=manifest.get("backup_mounts", ())
+    )
+    renames, _ = plan_backup_renames(root, manifest.get("backup"), paths["config_path"])
     if action:
         make_backup_root(root, action)
         print(describe_backup_root(root, action, manifest.get("backup")))
@@ -659,6 +695,9 @@ def load_manifest(flow_dir, required=False):
             isinstance(item, str) and item in HOOK_SPECS for item in value
         )
 
+    def is_path_list(value):
+        return is_str_list(value) and all(os.path.isabs(item) for item in value)
+
     require("context_cap", lambda v: is_int(v) and v > 0, "a positive integer")
     require("backup", is_str, "a string")
     require("flow_dir", is_str, "a string")
@@ -685,6 +724,8 @@ def load_manifest(flow_dir, required=False):
         for key, valid, expected in new_fields:
             if key in data:
                 require(key, valid, expected)
+    if "backup_mounts" in data:  # an earlier install has none
+        require("backup_mounts", is_path_list, "a list of absolute paths")
     return data
 
 
@@ -1192,8 +1233,14 @@ def compute_apply(args, paths):
         old_manifest = {}
     if flow_dir.exists() and not flow_dir.is_dir():
         fail("flow path is not a directory: %s" % flow_dir)
-    backup_root_action = plan_backup_root(backup_dir, flow_dir=flow_dir)
-    backup_renames = plan_backup_renames(backup_dir, old_manifest.get("backup"), config_path)
+    backup_mounts = list(old_manifest.get("backup_mounts", []))
+    backup_root_action = plan_backup_root(backup_dir, flow_dir=flow_dir, recorded=backup_mounts)
+    mount = mount_of(backup_dir, is_mounted)
+    if mount and mount not in backup_mounts:
+        backup_mounts.append(mount)
+    backup_renames, left_backups = plan_backup_renames(backup_dir, old_manifest.get("backup"), config_path)
+    if "backup_mounts" in old_manifest:  # told on the first run with this key only
+        left_backups = []
 
     daemon_old = config.get("daemon", {})
     old_prompt = daemon_old.get("appendSystemPrompt", "")
@@ -1316,6 +1363,7 @@ def compute_apply(args, paths):
         "context_cap": context_cap,
         "backup_dir": str(backup_dir),
         "backup": old_manifest.get("backup"),
+        "backup_mounts": backup_mounts,
         "user_home": str(user_home),
         "flow_dir": str(flow_dir),
         "prompt_key_existed": prompt_key_existed,
@@ -1357,6 +1405,7 @@ def compute_apply(args, paths):
         "backup_dir": backup_dir,
         "backup_root_action": backup_root_action,
         "backup_renames": backup_renames,
+        "left_backups": left_backups,
         "config_path": config_path,
         "flow_dir": flow_dir,
         "manifest_path": manifest_path,
@@ -1406,6 +1455,8 @@ def describe_state(state):
         lines.append(root_line(state))
     for rename in state["backup_renames"]:
         lines.append("earlier backup %s: rename to %s" % rename)
+    if state["left_backups"]:
+        lines.append(describe_left_backups(state["backup_dir"], state["left_backups"]))
     key_changes = config_key_changes(state)
     if key_changes:
         lines.append("config keys: %s" % ", ".join(key_changes))
@@ -1484,7 +1535,6 @@ def run_apply(args, paths):
 
     if state["backup_root_action"]:  # before the first backup puts a folder in it
         make_backup_root(state["backup_dir"], state["backup_root_action"])
-        print(root_line(state))
     for rename in state["backup_renames"]:
         rename_backup(rename)
     backup_path = backup_sources(state["backup_dir"], state_backup_sources(state))
