@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 
+import full
 from tests.test_hooks import HOOK, HookCase
 from tests.test_install import REPO_ROOT, InstallerTestBase
 
@@ -86,6 +87,24 @@ class FullTests(InstallerTestBase):
         self.assertEqual(rules.read_text(encoding="utf-8"), "# Mine\n\nkeep this\n")
         left = [str(p.relative_to(self.user_home)) for p in self.user_home.rglob("*") if p.is_file()]
         self.assertEqual(sorted(left), [".claude/CLAUDE.md", ".claude/settings.json"])
+
+    def test_uninstall_goes_through_when_the_profiles_are_gone(self):
+        for gone in ("agentProfiles", "daemon"):
+            with self.subTest(gone):
+                self.write_json(self.config_path, {"keep": 1})
+                self.run_install("full")
+                record = self.read_json(self.home / "flow" / full.MANIFEST)
+                written = [*record["files"], *record["rules"]]
+                self.assertTrue(written)
+                config = self.read_json(self.config_path)
+                del (config if gone == "daemon" else config["daemon"])[gone]
+                self.write_json(self.config_path, config)
+                self.run_install("uninstall")
+                self.assertEqual(self.read_json(self.config_path), {"keep": 1})
+                self.assertEqual([path for path in written if os.path.exists(path)], [])
+                self.assertFalse((self.home / "flow").exists())
+                settings = self.user_home / ".claude" / "settings.json"
+                self.assertNotIn("paseo", settings.read_text(encoding="utf-8") if settings.exists() else "")
 
     def test_existing_models_rules_and_files_are_kept_unless_asked(self):
         mine = {"id": "peer", "name": "Peer", "provider": "p", "model": "m"}

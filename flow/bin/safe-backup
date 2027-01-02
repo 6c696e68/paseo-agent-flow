@@ -9,12 +9,14 @@ Copies each PATH to <root>/<YYYYMMDD-HHMMSS>[-NAME]/<absolute path>, keeps modes
 older backup, then compares file count and bytes. Prints one `ok` line per PATH, in the order given, and the backup
 folder last. A PATH that is a link is backed up with what it points to; links below a folder stay links. Sockets
 hold no data and are left out.
-A source on the same APFS volume as the root is cloned, which takes no space until one side changes; any other
-source is copied. Exit 0: every path is there and matches. Exit 1: nothing may be written, the reason is printed.
+macOS clones a source on the same APFS volume as the root, Linux shares space on a file system with reflinks
+(Btrfs, XFS): the copy takes no space until one side changes. Anything else is a full copy.
+Exit 0: every path is there and matches. Exit 1: nothing may be written, the reason is printed.
 It prints paths and sizes only, never file content.
 
-Old backups: a folder of the root whose name starts with a date (YYYYMMDD-) more than 7 days back is removed
-after each backup ($SAFE_BACKUP_KEEP_DAYS changes the 7). Anything else in the root is left alone.
+Old backups: a folder of the root named YYYYMMDD-HHMMSS[-NAME] whose date is more than 7 days back is removed
+after each backup ($SAFE_BACKUP_KEEP_DAYS changes the 7). Anything else in the root is left alone, and --dedupe
+reads only folders of that shape.
 
 Root: $SAFE_BACKUP_ROOT, else the backup folder of the install. That one must be there and hold the file
 .safe-backup; neither is ever created here, so a disk that is not mounted is never replaced by a new folder.
@@ -33,8 +35,11 @@ import time
 ROOT = "{{BACKUP_DIR}}"  # install.py writes the backup folder of the install here
 MARKER = ".safe-backup"
 
+MACOS = sys.platform == "darwin"  # decides which cp is called and how
+MAC_CP = "/bin/cp"  # by path: another cp earlier in PATH has no -c
+
 KEEP_DAYS = 7
-DATED = re.compile(r"(\d{8})-")
+DATED = re.compile(r"(\d{8})-\d{6}(-.*)?")
 DEDUPE_FROM = 64 * 1024  # smaller files are not worth a hash
 
 
@@ -79,7 +84,7 @@ def dated(root):
     """(date, folder) of every backup folder in root, oldest first."""
     out = []
     for name in sorted(os.listdir(root)):
-        m = DATED.match(name)
+        m = DATED.fullmatch(name)
         path = os.path.join(root, name)
         if not m or os.path.islink(path) or not os.path.isdir(path):
             continue
@@ -140,6 +145,25 @@ def digest(path, limit=None):
     return h.digest()
 
 
+def run_cp(*args):
+    return subprocess.run(args, capture_output=True, text=True)
+
+
+def copy(source, target):
+    """The finished cp: a link given as source is followed, modes and times are kept."""
+    if MACOS:
+        return run_cp(MAC_CP, "-cRpH", source, target)
+    done = run_cp("cp", "--reflink=auto", "-RpH", source, target)
+    if done.returncode and not os.path.lexists(target):  # a cp that does not know --reflink
+        done = run_cp("cp", "-RpH", source, target)
+    return done
+
+
+def clone(source, target):
+    """The finished cp: target shares the space of source, or it fails."""
+    return run_cp(*([MAC_CP, "-c"] if MACOS else ["cp", "--reflink=always"]), source, target)
+
+
 def dedupe(root):
     """Equal files become clones of one of them: same bytes, mode and time, shared space."""
     by_size = {}
@@ -177,7 +201,7 @@ def dedupe(root):
                     try:
                         if os.path.lexists(tmp):
                             os.remove(tmp)
-                        done = subprocess.run(["cp", "-c", master, tmp], capture_output=True, text=True)
+                        done = clone(master, tmp)
                         if done.returncode or os.lstat(tmp).st_size != size:
                             raise OSError(done.stderr.strip()[:200] or "size differs")
                         os.chmod(tmp, stat.S_IMODE(st.st_mode))
@@ -244,7 +268,7 @@ def main():
         if os.path.islink(target):
             os.remove(target)  # kept as a link inside a folder copied before, and now asked for by itself
         if not os.path.lexists(target):
-            done = subprocess.run(["cp", "-cRpH", s, target], capture_output=True, text=True)
+            done = copy(s, target)
             if done.returncode:
                 fail(f"copy of {s} failed: {done.stderr.strip()[:300]}")
         want, have = measure(s), measure(target)

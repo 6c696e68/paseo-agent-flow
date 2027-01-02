@@ -27,6 +27,8 @@ python3 install.py verify
 python3 install.py uninstall          # puts everything back
 ```
 
+If you installed an earlier version, read [Upgrading](docs/guide.md#upgrading) in the guide before you run the installer.
+
 `full` installs the prompt, the playbooks, the ten profiles with the author's models, all hooks, the tools, the global rule files, Claude Code Mode for the Lead and auto-compact at 250,000 tokens. Models and files you already have are kept; add `--replace-models` to take the author's models too. What it needs on the machine is listed in [AGENTS.md](AGENTS.md#1-look). To choose the parts and models yourself, use `apply` instead.
 
 You need Paseo (tested on 0.23.2) and Python 3.9 or newer.

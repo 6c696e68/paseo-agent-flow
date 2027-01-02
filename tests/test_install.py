@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -568,7 +569,7 @@ class PlanAndApplyTests(InstallerTestBase):
         backup_dirs = [path for path in self.backups.iterdir() if path.is_dir()]
         self.assertEqual(len(backup_dirs), 1)
         backup_dir = backup_dirs[0]
-        self.assertRegex(backup_dir.name, r"^\d{8}-\d{6}(-\d+)?$")
+        self.assertRegex(backup_dir.name, r"^install-\d{8}-\d{6}(-\d+)?$")
         manifest = self.read_json(self.home / "flow" / "install.json")
         self.assertEqual(manifest["backup"], str(backup_dir))
         backed_config = backup_dir / str(self.config_path).lstrip("/")
@@ -587,7 +588,12 @@ class PlanAndApplyTests(InstallerTestBase):
             self.config_path,
             {"daemon": {"appendSystemPrompt": "FOREIGN", "agentProfiles": []}},
         )
-        self.backups.write_text("not a directory\n", encoding="utf-8")
+        self.backups.mkdir()
+        (self.backups / ".safe-backup").touch()
+        self.backups.chmod(0o500)
+        self.addCleanup(self.backups.chmod, 0o700)
+        if os.access(self.backups, os.W_OK):
+            self.skipTest("root writes everywhere")
         before = self.snapshot()
         proc = self.run_install("apply", check=False)
         self.assertEqual(proc.returncode, 1)
@@ -1230,6 +1236,148 @@ class BackupRootTests(InstallerTestBase):
         for path in ("/Volumes/gone", "/Volumes/gone/backups"):
             with self.subTest(path), self.assertRaisesRegex(install.InstallError, "/Volumes/gone is not mounted"):
                 install.plan_backup_root(Path(path), ismount=lambda volume: False)
+
+    def test_uninstall_makes_an_absent_root_like_apply(self):
+        for command in ("apply", "full"):
+            with self.subTest(command):
+                self.write_json(self.config_path, {})
+                self.run_install(command)
+                shutil.rmtree(self.backups)
+                self.run_install("uninstall")
+                self.assertEqual(stat.S_IMODE(self.backups.stat().st_mode), 0o700)
+                self.assertTrue((self.backups / ".safe-backup").is_file())
+                self.assertTrue(list(self.backups.glob("install-*")))
+
+    def test_uninstall_with_the_root_on_a_volume_that_is_not_mounted_writes_nothing(self):
+        self.write_json(self.config_path, {})
+        self.run_install("full")
+        before = self.snapshot()
+        gone = "/Volumes/%s" % self.root.name
+        proc = self.run_install("uninstall", "--backup-dir", gone + "/backups", check=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("%s is not mounted" % gone, proc.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_dry_run_with_another_command_than_full_writes_nothing(self):
+        self.write_json(self.config_path, {})
+        self.run_install("full")
+        before = self.snapshot()
+        for command in ("uninstall", "apply", "plan", "verify"):
+            with self.subTest(command):
+                proc = self.run_install(command, "--dry-run", check=False)
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+                self.assertIn("--dry-run works with full only", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+                self.assertEqual(self.snapshot(), before)
+        self.run_install("full", "--dry-run")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_uninstall_takes_the_root_it_finds(self):
+        for name, content, marked in (("empty", (), True), ("filled", ("notes",), False),
+                                      ("marked", ("notes", ".safe-backup"), True)):
+            with self.subTest(name):
+                self.backups = self.root / name
+                self.write_json(self.config_path, {})
+                self.run_install("apply")
+                shutil.rmtree(self.backups)
+                self.backups.mkdir()
+                for entry in content:
+                    (self.backups / entry).write_text("mine", encoding="utf-8")
+                self.run_install("uninstall")
+                self.assertEqual((self.backups / ".safe-backup").is_file(), marked)
+                self.assertEqual(len(list(self.backups.glob("install-*"))), 1)
+                for entry in content:
+                    self.assertEqual((self.backups / entry).read_text(encoding="utf-8"), "mine")
+
+    def test_a_root_that_is_a_file_stops_before_any_write(self):
+        self.write_json(self.config_path, {})
+        self.run_install("full")
+        shutil.rmtree(self.backups)
+        self.backups.write_text("mine", encoding="utf-8")
+        before = self.snapshot()
+        for command, extra in (("apply", ()), ("full", ()), ("full", ("--dry-run",)), ("uninstall", ())):
+            with self.subTest(command=command, extra=extra):
+                proc = self.run_install(command, *extra, check=False)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+                self.assertIn("the backup root %s is not a folder" % self.backups, proc.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.backups.read_text(encoding="utf-8"), "mine")
+
+    def safe_backup_prune(self):
+        tool = self.home / "flow" / "bin" / "safe-backup"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SAFE_BACKUP_")}
+        done = subprocess.run([sys.executable, str(tool), "--prune"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_prune_leaves_the_backup_of_the_installer(self):
+        self.write_json(self.config_path, {})
+        self.run_install("apply")
+        for name in ("install-20200101-000000", "20200101-000000"):
+            (self.backups / name).mkdir()
+        self.safe_backup_prune()
+        self.assertTrue((self.backups / "install-20200101-000000").is_dir())
+        self.assertFalse((self.backups / "20200101-000000").exists())
+
+    def installed_before(self, backup):
+        """An install whose manifest names this path as its backup, as an earlier version left it."""
+        self.write_json(self.config_path, {})
+        self.run_install("apply")
+        manifest_path = self.home / "flow" / "install.json"
+        manifest = self.read_json(manifest_path)
+        manifest["backup"] = str(backup)
+        self.write_json(manifest_path, manifest)
+
+    def test_the_backup_of_an_earlier_install_is_renamed_and_survives_prune(self):
+        for command, extra in (("apply", ()), ("full", ()), ("uninstall", ())):
+            for name in ("20200101-100000", "20200101-100000-2"):
+                with self.subTest(command=command, name=name):
+                    self.backups = self.root / (command + name)
+                    self.home = self.root / ("home-" + command + name)
+                    self.home.mkdir()
+                    old, new = self.backups / name, self.backups / ("install-" + name)
+                    self.installed_before(old)
+                    old.mkdir()
+                    (old / "kept").write_text("mine", encoding="utf-8")
+                    if command != "uninstall":
+                        for dry in ("plan", "full"):
+                            out = self.run_install(dry, *(("--dry-run",) if dry == "full" else ())).stdout
+                            self.assertIn("earlier backup %s: rename to %s" % (old, new), out)
+                            self.assertTrue(old.is_dir() and not new.exists())
+                    tool = (self.home / "flow" / "bin" / "safe-backup").read_text(encoding="utf-8")
+                    self.run_install(command, *extra)
+                    self.assertFalse(old.exists())
+                    self.assertEqual((new / "kept").read_text(encoding="utf-8"), "mine")
+                    copy = self.root / "prune-tool"
+                    copy.write_text(tool, encoding="utf-8")
+                    subprocess.run([sys.executable, str(copy), "--prune"], check=True, capture_output=True, timeout=30,
+                                   env={k: v for k, v in os.environ.items() if not k.startswith("SAFE_BACKUP_")})
+                    self.assertTrue(new.is_dir())
+
+    def test_other_backup_values_rename_nothing(self):
+        outside = self.root / "outside" / "20200101-100000"
+        for case in ("outside", "link", "taken", "other shape"):
+            with self.subTest(case):
+                self.backups = self.root / ("root " + case)
+                self.home = self.root / ("home " + case)
+                self.home.mkdir()
+                old = self.backups / ("20200101-photos" if case == "other shape" else "20200101-100000")
+                self.installed_before(outside if case == "outside" else old)
+                if case == "outside":
+                    outside.mkdir(parents=True)
+                elif case == "link":
+                    old.symlink_to(self.home)
+                else:
+                    old.mkdir()
+                if case == "taken":
+                    (self.backups / "install-20200101-100000").mkdir()
+                listing = sorted(p.name for p in self.backups.iterdir())
+                (self.home / "flow" / "lead.md").unlink()  # so that apply has work
+                out = self.run_install("apply").stdout
+                self.assertNotIn("renamed", out)
+                self.assertTrue((self.home / "flow" / "lead.md").is_file())
+                self.assertEqual(len([p for p in self.backups.iterdir() if p.name not in listing]), 1)
+                self.assertTrue(set(listing) <= {p.name for p in self.backups.iterdir()})
+                self.assertTrue(outside.is_dir() or case != "outside")
 
 
 class UserHomeTests(InstallerTestBase):

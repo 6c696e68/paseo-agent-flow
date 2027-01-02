@@ -27,6 +27,8 @@ python3 install.py verify
 python3 install.py uninstall          # trả lại như cũ
 ```
 
+Nếu bạn đã cài một phiên bản cũ hơn, hãy đọc mục [Nâng cấp](docs/guide.vi.md#nâng-cấp) trong hướng dẫn trước khi chạy trình cài đặt.
+
 `full` cài prompt, các playbook, mười profile kèm model của tác giả, mọi hook, các công cụ, file luật chung, Claude Code Mode cho Lead và tự nén ở 250.000 token. Model và file bạn đã có thì được giữ nguyên; thêm `--replace-models` nếu muốn lấy cả model của tác giả. Những thứ máy cần có nằm trong [AGENTS.md](AGENTS.md#1-look). Muốn tự chọn từng phần và model thì dùng `apply`.
 
 Cần có Paseo (đã thử trên bản 0.23.2) và Python 3.9 trở lên.

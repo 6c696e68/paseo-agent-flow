@@ -34,6 +34,7 @@ MANIFEST_VERSION = 2
 DEFAULT_CONTEXT_CAP = 120000
 DEFAULT_BACKUP_DIR = "~/.local/share/agent-safety-backups"
 BACKUP_MARKER = ".safe-backup"
+INSTALL_PREFIX = "install-"  # safe-backup removes only folders that start with a date
 MODEL_FIELDS = ("provider", "model", "modeId", "thinkingOptionId", "options")
 CLAUDE_MATCHER = (
     r"^(Read|AskUserQuestion|ExitPlanMode|EnterPlanMode|Bash|Grep|Agent|Task|"
@@ -149,7 +150,7 @@ def sha256_file(path):
 
 
 def backup_sources(backup_root, sources):
-    """Copy each source under <backup_root>/<timestamp>/<absolute path> and verify hashes."""
+    """Copy each source under <backup_root>/install-<timestamp>/<absolute path> and verify hashes."""
     unique = []
     seen = set()
     for source in sources:
@@ -159,10 +160,10 @@ def backup_sources(backup_root, sources):
             seen.add(key)
             unique.append(source)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-    destination = Path(backup_root) / stamp
+    destination = Path(backup_root) / (INSTALL_PREFIX + stamp)
     suffix = 1
     while destination.exists():
-        destination = Path(backup_root) / ("%s-%d" % (stamp, suffix))
+        destination = Path(backup_root) / ("%s%s-%d" % (INSTALL_PREFIX, stamp, suffix))
         suffix += 1
     created = False
     try:
@@ -201,8 +202,11 @@ def backup_sources(backup_root, sources):
         fail("backup failed: %s" % exc)
 
 
-def plan_backup_root(root, ismount=os.path.ismount):
-    """What makes root a backup root: "create", "mark" or None. Stops on what it may not take."""
+def plan_backup_root(root, ismount=os.path.ismount, take_content=False):
+    """What makes root a backup root: "create", "mark" or None. Stops on what it may not take.
+
+    take_content: a folder with content and no marker is used unmarked instead of stopping.
+    """
     parts = root.parts
     if len(parts) > 2 and parts[1] == "Volumes":
         volume = os.path.join(os.sep, *parts[1:3])
@@ -212,9 +216,13 @@ def plan_backup_root(root, ismount=os.path.ismount):
     try:
         if not root.exists():
             return "create"
-        if not root.is_dir() or marker.is_file():
-            return None  # a root that is no folder makes the installer's own backup fail
+        if not root.is_dir():
+            fail("the backup root %s is not a folder" % root)
+        if marker.is_file():
+            return None
         if any(root.iterdir()):
+            if take_content:
+                return None
             fail(
                 "the backup root %s holds files and has no %s marker; an existing folder "
                 "is taken only after `touch %s`, and folders in it whose name starts with "
@@ -236,6 +244,41 @@ def make_backup_root(root, action):
         (root / BACKUP_MARKER).touch(mode=0o600)
     except OSError as exc:
         fail("cannot create the backup root %s: %s" % (root, exc.strerror or exc))
+
+
+def plan_backup_rename(root, value):
+    """(old, new) path of the backup of an earlier install that safe-backup would remove, else None."""
+    if not isinstance(value, str):
+        return None
+    old = Path(value)
+    if old.parent != root or not re.fullmatch(r"\d{8}-\d{6}(-\d+)?", old.name):
+        return None
+    new = root / (INSTALL_PREFIX + old.name)
+    if old.is_symlink() or not old.is_dir() or os.path.lexists(new):
+        return None
+    return old, new
+
+
+def rename_backup(rename):
+    old, new = rename
+    try:
+        old.rename(new)
+    except OSError as exc:
+        fail("cannot rename the earlier backup %s: %s" % (old, exc.strerror or exc))
+    print("renamed earlier backup: %s to %s" % (old, new))
+
+
+def prepare_uninstall_backup(paths):
+    """Make the backup root and keep the earlier backup, before uninstall writes its own."""
+    load_config(paths["config_path"])  # what stops uninstall anyway stops it before these writes
+    manifest = load_manifest(paths["flow_dir"], required=True)
+    root = paths["backup_dir"]
+    action = plan_backup_root(root, take_content=True)
+    rename = plan_backup_rename(root, manifest.get("backup"))
+    if action:
+        make_backup_root(root, action)
+    if rename:
+        rename_backup(rename)
 
 
 def atomic_write_bytes(path, data, mode=None):
@@ -1027,6 +1070,7 @@ def compute_apply(args, paths):
     if flow_dir.exists() and not flow_dir.is_dir():
         fail("flow path is not a directory: %s" % flow_dir)
     backup_root_action = plan_backup_root(backup_dir)
+    backup_rename = plan_backup_rename(backup_dir, old_manifest.get("backup"))
 
     daemon_old = config.get("daemon", {})
     old_prompt = daemon_old.get("appendSystemPrompt", "")
@@ -1181,6 +1225,7 @@ def compute_apply(args, paths):
         or hooks_changed
         or manifest_changed
         or backup_root_action is not None
+        or backup_rename is not None
     )
 
     return {
@@ -1188,6 +1233,7 @@ def compute_apply(args, paths):
         "user_home": user_home,
         "backup_dir": backup_dir,
         "backup_root_action": backup_root_action,
+        "backup_rename": backup_rename,
         "config_path": config_path,
         "flow_dir": flow_dir,
         "manifest_path": manifest_path,
@@ -1236,6 +1282,8 @@ def describe_state(state):
                 BACKUP_MARKER,
             )
         )
+    if state["backup_rename"]:
+        lines.append("earlier backup %s: rename to %s" % state["backup_rename"])
     key_changes = config_key_changes(state)
     if key_changes:
         lines.append("config keys: %s" % ", ".join(key_changes))
@@ -1314,6 +1362,8 @@ def run_apply(args, paths):
 
     if state["backup_root_action"]:  # before the first backup puts a folder in it
         make_backup_root(state["backup_dir"], state["backup_root_action"])
+    if state["backup_rename"]:
+        rename_backup(state["backup_rename"])
     backup_path = backup_sources(state["backup_dir"], state_backup_sources(state))
     state["new_manifest"]["backup"] = str(backup_path)
     print("backup: %s" % backup_path)
@@ -1861,6 +1911,8 @@ def main(argv):
 
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.dry_run and args.command != "full":
+        parser.error("--dry-run works with full only")  # ignoring it would do the real thing
     try:
         if args.command == "full":
             full.defaults(args)
@@ -1874,6 +1926,7 @@ def main(argv):
         if args.command == "verify":
             return max(run_verify(args, paths), full.verify(paths))
         if args.command == "uninstall":
+            prepare_uninstall_backup(paths)
             full.uninstall(paths)
             return run_uninstall(args, paths)
         fail("unknown command: %s" % args.command)

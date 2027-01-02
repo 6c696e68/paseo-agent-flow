@@ -100,7 +100,7 @@ Seven tools are in `flow/bin`; the Python ones explain themselves with `--help`.
 | `ui-check.py` | Opens routes at several widths and themes, drives controls from a small JSON file, reports pass or fail. A sweep of two or more pages saves their tops side by side as one picture. Needs Playwright |
 | `flow-report.py <lead id>` | Requests, tokens, idle turns and review verdicts of one team task |
 | `packet-lint.py` | Lints a ticket packet against the rules of `lead.md` a machine can check. A tool the Lead may run by hand; nothing calls it automatically |
-| `safe-backup` | Copies data and env files the repo cannot regenerate to a timestamped folder, compares sizes and prunes backups older than 7 days. It needs the `cp` of macOS (`cp -c`); with another `cp` it stops and writes nothing |
+| `safe-backup` | Copies data and env files the repo cannot regenerate to a timestamped folder, compares sizes and prunes backups older than 7 days. On macOS a copy on the same APFS volume takes no space until one side changes; on Linux the same holds on a file system with reflinks (Btrfs, XFS); anywhere else it is a full copy. It removes only folders named `YYYYMMDD-HHMMSS`, with or without a tag, that are more than 7 days old, and leaves everything else in the backup folder alone |
 | `claude-codemode` | Starts Claude Code with Code Mode on, for hosts that talk to the Agent SDK |
 | `claude-lean` | Starts Claude Code for child agents with a smaller fixed context, because every request re-reads it |
 
@@ -127,6 +127,18 @@ To start an unattended run, say so: "Work on this overnight." The Lead first pos
 | Rules for one project | That project's `AGENTS.md`. It overrides this flow |
 
 Change the files in the repo, then run `python3 install.py apply` again.
+
+## Upgrading
+
+An install made before the marker file existed: `apply` and `full` stop when the backup folder holds files and has no `.safe-backup` file. Check that the folder is your backup folder, run `touch <backup folder>/.safe-backup`, run the command again.
+
+From then on, `safe-backup` removes the folders in it named `YYYYMMDD-HHMMSS` (with or without a tag) after 7 days.
+
+The installer's own backups are now named `install-<date>-<time>` and are never removed by `safe-backup`. On the first run the installer renames the backup its last install recorded. Older installer backups with a bare date name are not renamed: rename the ones you want to keep to `install-<their name>` yourself.
+
+`uninstall` keeps the backup folder, its marker and the backups; when the folder is gone it makes it again with the marker.
+
+`--dry-run` works with `full` only; with another command the installer stops and changes nothing.
 
 ## Questions
 

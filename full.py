@@ -274,7 +274,8 @@ def uninstall(paths):
             for end in range(len(change["path"]) - 1, 0, -1):  # empty objects this left behind
                 if not change["had"] and get(config, change["path"][:end]) == {}:
                     put(config, change["path"][:end], MISSING)
-    for profile in get(config, ["daemon", "agentProfiles"]) or []:
+    profiles = get(config, ["daemon", "agentProfiles"])
+    for profile in profiles if isinstance(profiles, list) else []:  # the user may have removed them
         model = record["models"].get(str(profile.get("id")))
         if model and {k: profile[k] for k in core.MODEL_FIELDS if k in profile} == model["new"]:
             for k in core.MODEL_FIELDS:

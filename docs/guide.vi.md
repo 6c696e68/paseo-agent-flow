@@ -100,7 +100,7 @@ Bảy công cụ nằm trong `flow/bin`; các công cụ viết bằng Python t�
 | `ui-check.py` | Mở các trang ở nhiều bề rộng và giao diện sáng tối, thao tác theo một file JSON nhỏ, báo đạt hay lỗi. Đợt quét từ hai trang trở lên ghép phần đầu các trang cạnh nhau thành một ảnh. Cần Playwright |
 | `flow-report.py <id của Lead>` | Số lượt gọi, token, lượt chạy không và kết quả review của một việc theo đội |
 | `packet-lint.py` | Kiểm lint gói tin ticket theo những luật trong `lead.md` mà máy kiểm tra được. Công cụ Lead có thể tự chạy tay; không gì gọi nó tự động |
-| `safe-backup` | Sao chép dữ liệu và file env mà repo không tạo lại được vào thư mục có dấu thời gian, so sánh kích thước và xóa bản sao lưu cũ hơn 7 ngày. Cần lệnh `cp` của macOS (`cp -c`); với `cp` khác nó dừng và không ghi gì |
+| `safe-backup` | Sao chép dữ liệu và file env mà repo không tạo lại được vào thư mục có dấu thời gian, so sánh kích thước và xóa bản sao lưu cũ hơn 7 ngày. Trên macOS, một bản sao trên cùng volume APFS không chiếm chỗ cho đến khi một bên thay đổi; trên Linux điều tương tự đúng với hệ file có reflink (Btrfs, XFS); ở nơi khác là bản sao đầy đủ. Nó chỉ xóa những thư mục tên dạng `YYYYMMDD-HHMMSS`, kèm nhãn hay không cũng vậy, cũ hơn 7 ngày, và giữ nguyên mọi thứ khác trong thư mục sao lưu |
 | `claude-codemode` | Mở Claude Code với Code Mode bật, cho các host nói chuyện với Agent SDK |
 | `claude-lean` | Mở Claude Code cho agent con với ngữ cảnh cố định nhỏ hơn, vì mỗi lượt gọi đều đọc lại nó |
 
@@ -127,6 +127,18 @@ Muốn chạy khi vắng người thì chỉ cần nói: "Làm việc này qua �
 | Luật riêng cho một dự án | File `AGENTS.md` của dự án đó. Nó được ưu tiên hơn quy trình này |
 
 Sửa file trong repo, rồi chạy lại `python3 install.py apply`.
+
+## Nâng cấp
+
+Lần cài đặt trước khi file đánh dấu xuất hiện: `apply` và `full` dừng lại khi thư mục sao lưu có file nhưng chưa có file `.safe-backup`. Hãy chắc chắn đó đúng là thư mục sao lưu của bạn, chạy `touch <thư mục sao lưu>/.safe-backup`, rồi chạy lại lệnh.
+
+Từ đó về sau, `safe-backup` xóa các thư mục trong đó có tên dạng `YYYYMMDD-HHMMSS` (kèm nhãn hay không cũng vậy) sau 7 ngày.
+
+Sao lưu riêng của trình cài đặt giờ có tên `install-<ngày>-<giờ>` và `safe-backup` không bao giờ xóa chúng. Ở lần chạy đầu, trình cài đặt đổi tên bản sao lưu mà lần cài trước của nó đã ghi lại. Các bản sao lưu cũ hơn mang tên chỉ có ngày thì không được đổi tên: muốn giữ cái nào thì tự đổi tên nó thành `install-<tên cũ>`.
+
+`uninstall` giữ lại thư mục sao lưu, file đánh dấu và các bản sao lưu; nếu thư mục không còn thì nó tạo lại cùng với file đánh dấu.
+
+`--dry-run` chỉ dùng với `full`; với lệnh khác, trình cài đặt dừng và không đổi gì.
 
 ## Câu hỏi thường gặp
 

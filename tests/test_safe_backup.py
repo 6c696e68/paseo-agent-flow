@@ -21,6 +21,12 @@ def content(path):
         return f.read()
 
 
+PLAIN = """#!/bin/sh
+case "$1" in --reflink=always) shift ;; esac
+exec /bin/cp "$@"
+"""
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir="/tmp")  # short, for the socket's path
@@ -32,6 +38,7 @@ class Case(unittest.TestCase):
         self.write("data/orders.db", "rows-of-orders")
         self.write("data/sub/x.txt", "x")
         self.write(".env", "KEY=value-that-must-not-be-printed")
+        self.tool = TOOL
 
     def tearDown(self):
         for folder, _, _ in os.walk(self.base):
@@ -48,7 +55,34 @@ class Case(unittest.TestCase):
         e = dict(os.environ, SAFE_BACKUP_ROOT=root or self.root)
         e.pop("SAFE_BACKUP_KEEP_DAYS", None)
         e.update(env or {})
-        return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=e, cwd=self.src)
+        return subprocess.run([sys.executable, self.tool, *args], capture_output=True, text=True, env=e, cwd=self.src)
+
+    def patched(self, old, new):
+        """Run from now on a copy of the tool with one line changed."""
+        with open(self.tool) as f:
+            text = f.read()
+        self.assertEqual(text.count(old), 1, old)
+        self.tool = os.path.join(self.base, "safe-backup")
+        with open(self.tool, "w") as f:
+            f.write(text.replace(old, new))
+
+    def other_system(self):
+        self.patched('MACOS = sys.platform == "darwin"', "MACOS = False")
+
+    def fake_cp(self, script):
+        """This script as `cp` first in PATH, and as the cp of macOS that the tool calls by path."""
+        folder = os.path.join(self.base, "bin")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "cp")
+        with open(path, "w") as f:
+            f.write(script)
+        os.chmod(path, 0o755)
+        self.patched('MAC_CP = "/bin/cp"', "MAC_CP = %r" % path)
+        return {"PATH": folder + os.pathsep + os.environ["PATH"]}
+
+    def sharing(self):
+        """For the dedupe cases: a temp folder on Linux may have no reflinks, so a plain copy stands in there."""
+        return {} if sys.platform == "darwin" else self.fake_cp(PLAIN)
 
     def folder(self, done):
         return done.stdout.strip().splitlines()[-1]
@@ -265,7 +299,7 @@ class Dedupe(Case):
         with open(other, "wb") as f:
             f.write(os.urandom(70 * 1024))
         before = content(other)
-        done = self.run_tool("--dedupe")
+        done = self.run_tool("--dedupe", env=self.sharing())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("1 files now share space", done.stdout)
         for i, p in enumerate(paths):
@@ -293,12 +327,7 @@ class Faults(Case):
     """What the tool says when a step under it goes wrong, and the edges of its numbers."""
 
     def with_cp(self, fault):
-        folder = os.path.join(self.base, "bin")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "cp"), "w") as f:
-            f.write(FAKE_CP)
-        os.chmod(os.path.join(folder, "cp"), 0o755)
-        return {"PATH": folder + os.pathsep + os.environ["PATH"], "FAKE_CP": fault}
+        return dict(self.fake_cp(FAKE_CP), FAKE_CP=fault)
 
     def test_a_copy_that_lost_a_file_stops_with_both_counts(self):
         done = self.run_tool("data", env=self.with_cp("drop"))
@@ -327,7 +356,7 @@ class Faults(Case):
         self.assertIn("safe-backup: copy of %s failed: " % os.path.join(self.src, "data"), done.stderr)
         self.assertIn("orders.db", done.stderr)
         self.assertNotIn("Traceback", done.stderr)
-        self.assertNotIn("b'", done.stderr)
+        self.assertNotRegex(done.stderr, r"(?<![\w.])b'")  # no bytes literal; GNU cp quotes `orders.db'`
 
     def test_a_tag_is_cut_at_40_letters(self):
         done = self.run_tool("--tag", "a" * 39 + "bc", ".env")
@@ -346,8 +375,13 @@ class Faults(Case):
         stuck, gone = self.dated(9), self.dated(8)
         held = os.path.join(stuck, "keep", "f")
         open(held, "w").close()
-        if subprocess.run(["chflags", "uchg", held]).returncode:
-            self.skipTest("no chflags here")
+        chflags = shutil.which("chflags")
+        if chflags:
+            subprocess.run([chflags, "uchg", held], check=True)
+        else:  # the owner can always remove elsewhere: make the removal of this one folder fail
+            self.patched('if __name__ == "__main__":', "real_rmtree = shutil.rmtree\n\n\ndef held_rmtree(path, **kw):\n"
+                         "    if path == %r:\n        raise PermissionError('held')\n    real_rmtree(path, **kw)\n\n\n"
+                         "shutil.rmtree = held_rmtree\nif __name__ == \"__main__\":" % stuck)
         try:
             done = self.run_tool("--prune")
             self.assertEqual(done.returncode, 1, done.stdout)
@@ -360,7 +394,8 @@ class Faults(Case):
             self.assertIn("not removed: " + stuck, done.stderr)
             self.assertTrue(os.path.isfile(self.folder(done) + os.path.join(self.src, ".env")))
         finally:
-            subprocess.run(["chflags", "nouchg", held])
+            if chflags:
+                subprocess.run([chflags, "nouchg", held])
 
     def pair(self, size):
         """Two equal files of this size in two backups, and before them one of the same size that differs and a lone larger one."""
@@ -378,13 +413,14 @@ class Faults(Case):
 
     def test_files_of_64_kb_share_space_and_smaller_ones_are_left(self):
         body, paths = self.pair(64 * 1024)
-        done = self.run_tool("--dedupe")
+        env = self.sharing()
+        done = self.run_tool("--dedupe", env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("1 files now share space, 0.0 GB of equal content; 0 skipped", done.stdout)
         for folder in list(os.listdir(self.root)):
             shutil.rmtree(os.path.join(self.root, folder))
         body, paths = self.pair(64 * 1024 - 1)
-        done = self.run_tool("--dedupe")
+        done = self.run_tool("--dedupe", env=env)
         self.assertIn("0 files now share space", done.stdout)
 
     def test_two_equal_files_alone_share_space(self):
@@ -392,7 +428,7 @@ class Faults(Case):
         for folder in (self.dated(2), self.dated(1)):
             with open(os.path.join(folder, "keep", "big.bin"), "wb") as f:
                 f.write(body)
-        done = self.run_tool("--dedupe")
+        done = self.run_tool("--dedupe", env=self.sharing())
         self.assertIn("1 files now share space, 0.0 GB of equal content; 0 skipped", done.stdout)
 
     def test_a_backup_file_that_cannot_be_read_is_counted_as_skipped(self):
@@ -401,7 +437,7 @@ class Faults(Case):
         body, paths = self.pair(70 * 1024)
         locked = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(paths[0]))), sorted(os.listdir(self.root))[0], "keep", "same-size.bin")
         os.chmod(locked, 0)
-        done = self.run_tool("--dedupe")
+        done = self.run_tool("--dedupe", env=self.sharing())
         os.chmod(locked, 0o600)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("1 files now share space, 0.0 GB of equal content; 1 skipped", done.stdout)
@@ -423,6 +459,141 @@ class Faults(Case):
         for p in paths:
             self.assertEqual(content(p), body)
         self.assertEqual([n for n in os.listdir(os.path.dirname(paths[1])) if "tmp" in n], [])
+
+
+# a stand-in for cp that notes each call; {body} is what it does with it
+CALLS = """#!/bin/sh
+echo "$@" >> "$0.calls"
+for last; do :; done
+{body}
+"""
+
+
+class Systems(Case):
+    """Which cp is called, and what the tool does with its answer."""
+
+    def calls(self):
+        with open(os.path.join(self.base, "bin", "cp.calls")) as f:
+            return f.read().splitlines()
+
+    def flags(self):
+        return [[w for w in line.split() if w.startswith("-")] for line in self.calls()]
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS clone (/bin/cp -c)")
+    def test_macos_calls_its_own_cp_whatever_is_first_in_path(self):
+        folder = os.path.join(self.base, "bin")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "cp"), "w") as f:
+            f.write("#!/bin/sh\nexit 64\n")
+        os.chmod(os.path.join(folder, "cp"), 0o755)
+        done = self.run_tool("data", env={"PATH": folder + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(content(self.folder(done) + os.path.join(self.src, "data", "orders.db")), b"rows-of-orders")
+        self.assertIn("| 2 files | 15 bytes", done.stdout)
+
+    def test_gnu_cp_keeps_count_bytes_mode_time_and_links(self):
+        gnu = shutil.which("gcp") or (None if sys.platform == "darwin" else shutil.which("cp"))
+        if not gnu:
+            self.skipTest("needs gcp")
+        folder = os.path.join(self.base, "bin")
+        os.makedirs(folder)
+        os.symlink(gnu, os.path.join(folder, "cp"))
+        self.other_system()
+        secret = os.path.join(self.src, "data", "orders.db")
+        os.chmod(secret, 0o600)
+        os.utime(secret, (1500000000, 1500000000))
+        os.symlink("orders.db", os.path.join(self.src, "data", "latest"))
+        os.symlink(os.path.join(self.src, "data"), os.path.join(self.src, "current"))
+        done = self.run_tool("data", "current", env={"PATH": folder + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in ("data", "current"):
+            copy = self.folder(done) + os.path.join(self.src, name)
+            self.assertFalse(os.path.islink(copy), name)
+            self.assertTrue(os.path.islink(os.path.join(copy, "latest")), name)
+            st = os.stat(os.path.join(copy, "orders.db"))
+            self.assertEqual((stat.S_IMODE(st.st_mode), int(st.st_mtime)), (0o600, 1500000000))
+            self.assertIn("ok | %s | 3 files | %d bytes" % (os.path.join(self.src, name), 15 + len("orders.db")), done.stdout)
+
+    def other(self, body):
+        self.other_system()
+        return self.run_tool("data", env=self.fake_cp(CALLS.format(body=body)))
+
+    def test_a_cp_without_reflink_is_called_again_without_it(self):
+        done = self.other('case "$1" in --reflink*) exit 1 ;; esac\nexec /bin/cp "$@"')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ok | ", done.stdout)
+        self.assertEqual(self.flags(), [["--reflink=auto", "-RpH"], ["-RpH"]])
+
+    def test_a_cp_that_fails_both_calls_stops(self):
+        done = self.other("exit 1")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("copy of %s failed" % os.path.join(self.src, "data"), done.stderr)
+        self.assertNotIn("ok | ", done.stdout)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_half_a_copy_is_not_tried_again(self):
+        done = self.other('mkdir "$last"\nexit 1')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("copy of %s failed" % os.path.join(self.src, "data"), done.stderr)
+        self.assertNotIn("ok | ", done.stdout)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_cp_that_says_ok_and_copies_nothing_stops_on_every_system(self):
+        for other in (False, True):
+            with self.subTest(other_system=other):
+                self.tool = TOOL
+                if other:
+                    self.other_system()
+                done = self.run_tool("data", env=self.fake_cp(CALLS.format(body='mkdir "$last"')))
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("has 2 files, 15 bytes; the copy has 0 files, 0 bytes", done.stderr)
+                self.assertNotIn("ok | ", done.stdout)
+
+    def equal_files(self):
+        body = os.urandom(70 * 1024)
+        paths = [os.path.join(self.dated(days), "keep", "big.bin") for days in (2, 1)]
+        for i, path in enumerate(paths):
+            with open(path, "wb") as f:
+                f.write(body)
+            os.chmod(path, (0o644, 0o600)[i])
+            os.utime(path, (1600000000 + i, 1600000000 + i))
+        return body, paths
+
+    def unchanged(self, body, paths):
+        for i, path in enumerate(paths):
+            self.assertEqual(content(path), body)
+            st = os.stat(path)
+            self.assertEqual((stat.S_IMODE(st.st_mode), int(st.st_mtime)), ((0o644, 0o600)[i], 1600000000 + i))
+            self.assertEqual(os.listdir(os.path.dirname(path)), ["big.bin"])
+
+    def test_dedupe_elsewhere_skips_a_file_it_cannot_share(self):
+        body, paths = self.equal_files()
+        self.other_system()
+        done = self.run_tool("--dedupe", env=self.fake_cp(CALLS.format(body="exit 1")))
+        self.assertIn("0 files now share space, 0.0 GB of equal content; 1 skipped", done.stdout)
+        self.assertEqual(self.flags(), [["--reflink=always"]])
+        self.unchanged(body, paths)
+
+    def test_dedupe_elsewhere_keeps_the_mode_and_time_of_each_file(self):
+        body, paths = self.equal_files()
+        self.other_system()
+        done = self.run_tool("--dedupe", env=self.fake_cp(CALLS.format(body='shift\nexec /bin/cp "$@"')))
+        self.assertIn("1 files now share space", done.stdout)
+        self.assertEqual(self.flags(), [["--reflink=always"]])
+        self.unchanged(body, paths)
+
+    def test_prune_and_dedupe_touch_only_names_of_a_backup(self):
+        names = ["20200105-photos", "20200105-000000", "20200105-000000-tag", "2020-01-05", "20200105"]
+        body = os.urandom(70 * 1024)
+        for name in names:
+            os.makedirs(os.path.join(self.root, name))
+            with open(os.path.join(self.root, name, "big.bin"), "wb") as f:
+                f.write(body)
+        done = self.run_tool("--dedupe", env=self.sharing())
+        self.assertIn("1 files now share space", done.stdout)  # the two of the backups
+        done = self.run_tool("--prune")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(os.listdir(self.root)), ["2020-01-05", "20200105", "20200105-photos"])
 
 
 if __name__ == "__main__":
