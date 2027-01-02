@@ -10,10 +10,14 @@ The prompts in [`flow/`](../flow) are the rules themselves. This page explains t
 |---|---|---|
 | Any child | `core.md` | 3,000 tokens |
 | Lead on a small job | `core.md` | 3,000 tokens |
-| Lead with a team | `core.md` and `lead.md` | 7,800 tokens |
-| Lead in a rare case | plus one playbook | 170 to 430 tokens each |
+| Lead with a team | `core.md` and `lead.md` | 7,100 tokens |
+| Lead in a rare case | plus one playbook | 170 to 540 tokens each |
 
 An agent knows what it is from its first message. If that starts with `role:` or `accept:`, it is a child. Otherwise it is the Lead. This works for every way of starting a session, also when no profile was used.
+
+## The brief
+
+The Lead lists every screen, route or module the request can reach, by a command and not from memory. Would it leave something out that you did not rule out, or can your words mean one screen or all of them, it asks and waits. Otherwise you get the list as the first builder starts. A rework keeps every function that is there today, and the final report goes down the same list.
 
 ## Packets
 
@@ -57,7 +61,7 @@ unknowns: the API returns the end date without a time zone; read as shop time
 
 A reviewer may only block on a rule that was written down, or on a real bug. That keeps fix rounds short. After three rounds the Lead asks you.
 
-A ticket on a risky area gets one more look before its first builder starts. A Reviewer-strict reads only the rules and the requirement, once per task, and looks for a sequence of events that follows every rule and still ends with money, access or data wrong. It costs about 60K tokens. Each blocker rewrites the rule it names, with a case; the check adds no ticket and no rule of its own.
+A ticket on a risky area has its rules checked once before its first builder starts, for about 60K tokens: see [risk.md](../flow/playbooks/risk.md).
 
 What a reviewer sees beyond the ticket waits for a later ticket, it does not go back to the builder: a case the rules never named is a `new case`, a small visual difference is `polish`. Both are collected for one ticket over all screens of the pattern once the tickets of that pattern are closed.
 
@@ -82,9 +86,7 @@ So the flow does this:
 
 **Why not compact the builder instead?** Its ticket, the code and the diff are on disk, so a fresh agent reads the originals and not a summary. Compacting is also the more expensive way: in 58 compactions on OpenCode and 9 on pi, the whole context was read again without any cache. At 120,000 tokens that costs about as much as 12 requests of a fresh agent (an estimate from our log).
 
-There is one exception. A builder in the middle of a ticket may know things that are written nowhere, for example which causes of a bug it has ruled out. The Lead may then compact it, once. It sends `/compact` and the next step as two messages, one right after the other. The agent compacts first and then goes on.
-
-Both messages must use the default way of sending. With `activeTurnBehavior: "queue"` Paseo joins messages from an agent into one, and the next step disappears into the `/compact` command. Do not send `/compact` alone and wait either: pi gives no finish notice for it, so the Lead would wait forever. We tested this with Paseo 0.22.4 on Claude Code, Codex, OpenCode and pi. Claude Code reports twice: first with the old packet, then with the real answer.
+There is one exception, described in [recovery.md](../flow/playbooks/recovery.md). We tested it with Paseo 0.22.4 on Claude Code, Codex, OpenCode and pi. Do not send `/compact` alone and wait: pi gives no finish notice for it.
 
 ## Proof before review
 
@@ -108,9 +110,11 @@ Seven tools are in `flow/bin`; the Python ones explain themselves with `--help`.
 
 | File | Read when |
 |---|---|
-| [recovery.md](../flow/playbooks/recovery.md) | an agent crashed or was closed |
+| [risk.md](../flow/playbooks/risk.md) | a ticket touches money, login, data, migrations or a deploy |
+| [recovery.md](../flow/playbooks/recovery.md) | an agent crashed or was closed, or a builder is compacted |
 | [worktree.md](../flow/playbooks/worktree.md) | builders work in parallel, or you want a branch |
 | [unattended.md](../flow/playbooks/unattended.md) | you say that nobody will be watching |
+| [quota.md](../flow/playbooks/quota.md) | a quota pool is half used or refused |
 | [research.md](../flow/playbooks/research.md) | facts from outside the repo are needed |
 | [feature-map.md](../flow/playbooks/feature-map.md) | a repo has an index of its features |
 

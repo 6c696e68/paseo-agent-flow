@@ -10,10 +10,14 @@ Các prompt trong [`flow/`](../flow) chính là bộ luật. Trang này giải t
 |---|---|---|
 | Mọi agent con | `core.md` | 3.000 token |
 | Lead khi làm việc nhỏ | `core.md` | 3.000 token |
-| Lead khi có đội | `core.md` và `lead.md` | 7.800 token |
-| Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 430 token |
+| Lead khi có đội | `core.md` và `lead.md` | 7.100 token |
+| Lead gặp tình huống hiếm | thêm một playbook | mỗi file 170 đến 540 token |
 
 Agent biết mình là ai nhờ tin nhắn đầu tiên. Nếu tin đó bắt đầu bằng `role:` hoặc `accept:` thì nó là agent con. Nếu không, nó là Lead. Cách này đúng với mọi kiểu mở phiên, kể cả khi không chọn profile.
+
+## Chốt yêu cầu
+
+Lead liệt kê mọi màn hình, route hoặc module mà yêu cầu có thể chạm tới, bằng lệnh chứ không theo trí nhớ. Nếu muốn bỏ phần nào mà bạn chưa nói bỏ, hoặc lời bạn có thể hiểu là một màn hay mọi màn, Lead hỏi rồi chờ. Nếu không, bạn nhận danh sách ngay khi builder đầu tiên bắt đầu. Làm lại giao diện thì giữ mọi chức năng đang có, và báo cáo cuối đi lại đúng danh sách đó.
 
 ## Gói tin
 
@@ -57,7 +61,7 @@ unknowns: the API returns the end date without a time zone; read as shop time
 
 Reviewer chỉ được chặn khi có luật đã viết ra bị vi phạm, hoặc có lỗi thật. Nhờ vậy số vòng sửa ít đi. Sau ba vòng, Lead sẽ hỏi bạn.
 
-Ticket ở khu vực rủi ro được thêm một lần soát trước khi builder đầu tiên bắt đầu. Một Reviewer-strict đọc riêng bộ luật và yêu cầu của việc, mỗi việc một lần, và tìm một chuỗi sự kiện vẫn đi đúng mọi luật mà cuối cùng tiền, quyền truy cập hay dữ liệu vẫn sai. Lần này tốn khoảng 60K token. Mỗi blocker làm viết lại đúng luật nó nêu, kèm một ca; lần soát không sinh thêm ticket hay luật riêng nào.
+Ticket ở khu vực rủi ro được soát riêng bộ luật một lần trước khi builder đầu tiên bắt đầu, tốn khoảng 60K token: xem [risk.md](../flow/playbooks/risk.md).
 
 Những gì reviewer thấy ngoài ticket thì chờ ticket sau, không trả lại builder: một ca mà luật chưa hề nêu là `new case`, một khác biệt nhỏ về hình ảnh là `polish`. Cả hai được gom vào một ticket chung cho mọi màn hình của cùng khuôn, sau khi các ticket theo khuôn đó đã đóng.
 
@@ -82,9 +86,7 @@ Vì vậy quy trình làm như sau:
 
 **Sao không nén (compact) builder?** Ticket, code và phần thay đổi đều nằm trên đĩa, nên agent mới đọc được bản gốc chứ không phải bản tóm tắt. Nén cũng là cách tốn hơn: trong 58 lần nén trên OpenCode và 9 lần trên pi, toàn bộ ngữ cảnh bị đọc lại mà không dùng được cache. Với 120.000 token, chi phí đó ngang khoảng 12 lượt gọi của một agent mới (ước tính từ nhật ký của chúng tôi).
 
-Có một ngoại lệ. Builder đang làm dở ticket có thể biết những điều chưa được ghi ở đâu, ví dụ nó đã loại trừ những nguyên nhân nào của một lỗi. Khi đó Lead được nén nó, một lần. Lead gửi `/compact` và bước tiếp theo thành hai tin, tin này ngay sau tin kia. Agent nén xong rồi làm tiếp.
-
-Cả hai tin phải gửi theo kiểu mặc định. Với `activeTurnBehavior: "queue"`, Paseo gộp các tin do agent gửi thành một, và bước tiếp theo bị nuốt vào lệnh `/compact`. Cũng đừng gửi riêng `/compact` rồi đợi: pi không báo xong cho lệnh này, nên Lead sẽ đợi mãi. Chúng tôi đã thử với Paseo 0.22.4 trên Claude Code, Codex, OpenCode và pi. Claude Code báo hai lần: lần đầu lặp lại gói tin cũ, lần sau mới là câu trả lời thật.
+Có một ngoại lệ, mô tả trong [recovery.md](../flow/playbooks/recovery.md). Chúng tôi đã thử với Paseo 0.22.4 trên Claude Code, Codex, OpenCode và pi. Đừng gửi riêng `/compact` rồi đợi: pi không báo xong cho lệnh này.
 
 ## Chứng minh trước khi review
 
@@ -108,9 +110,11 @@ Bảy công cụ nằm trong `flow/bin`; các công cụ viết bằng Python t�
 
 | File | Đọc khi |
 |---|---|
-| [recovery.md](../flow/playbooks/recovery.md) | một agent bị lỗi hoặc bị đóng |
+| [risk.md](../flow/playbooks/risk.md) | ticket đụng tới tiền, đăng nhập, dữ liệu, migration hoặc deploy |
+| [recovery.md](../flow/playbooks/recovery.md) | một agent bị lỗi hoặc bị đóng, hoặc cần nén một builder |
 | [worktree.md](../flow/playbooks/worktree.md) | nhiều builder chạy song song, hoặc bạn muốn làm trên nhánh riêng |
 | [unattended.md](../flow/playbooks/unattended.md) | bạn nói rằng sẽ không có ai theo dõi |
+| [quota.md](../flow/playbooks/quota.md) | một nguồn quota đã dùng quá nửa hoặc bị từ chối |
 | [research.md](../flow/playbooks/research.md) | cần thông tin nằm ngoài repo |
 | [feature-map.md](../flow/playbooks/feature-map.md) | repo có bản đồ tính năng |
 

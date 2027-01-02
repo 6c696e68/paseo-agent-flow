@@ -95,7 +95,7 @@ Check your own numbers with `python3 tools/usage_report.py`, if you use the pase
 | [AGENTS.md](AGENTS.md) | Install guide written for an AI agent, and rules for editing this repo |
 | [flow/core.md](flow/core.md) | The prompt every agent gets: shared rules, one block per role, the Lead's routing |
 | [flow/lead.md](flow/lead.md) | Lead playbook for the team route |
-| [flow/playbooks/](flow/playbooks) | Rare cases: recovery, worktree, unattended, research, feature map |
+| [flow/playbooks/](flow/playbooks) | Rare cases: risk, quota, recovery, worktree, unattended, research, feature map |
 | [flow/bin/](flow/bin) | `heavy` queues test suites, builds and browsers by measured memory; `ui-check.py` checks screens; `flow-report.py` shows what one team task cost; `packet-lint.py` lints a packet, run by hand; `safe-backup` copies data and env files away before the first write; `claude-codemode` starts Claude Code with Code Mode on; `claude-lean` starts Claude Code for children with a smaller context |
 | [profiles/](profiles) | The ten agent profiles, and the models the author uses for them |
 | [rules/](rules) | The global rule files and OpenCode agents that run next to the flow |

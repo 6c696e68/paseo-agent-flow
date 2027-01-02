@@ -90,28 +90,47 @@ def text_of(c):
 NOTICE = re.compile(r"Agent ([0-9a-f-]{36}) \(.*?<agent-response>(.*?)</agent-response>", re.S)
 
 
-KEY = re.compile(r"^\W{0,3}(role|accept|goal|in|out|files|design|refs|constraints|run|review|status|changed|check|"
-                 r"blockers|evidence|remaining|unknowns)\W{0,3}:(.*)$", re.I)
+KEYS = ("role|accept|goal|in|out|files|design|refs|constraints|run|review|status|changed|check|"
+        "blockers|evidence|remaining|unknowns")
+# A heading may carry words of its own: "evidence (by reading the diff):", "blockers still open:", "**blockers**"
+KEY = re.compile(r"^\W{0,3}(?:(%s)\W{0,3}(?:\(.*?\)\W{0,3})?:|(blockers)[ ,][^:|]{1,60}:|(%s)\W*(?:\([^|]*\)\W*)?$)(.*)$" % (KEYS, KEYS), re.I)
+NONE = re.compile(r"\W*(none|không|no blockers?)\b(?! of)", re.I)
+
+
+def mark(line):
+    """The kind of list item a line opens: numbered, bullet or none."""
+    m = re.match(r"\s*(?:(\d+[.)])|[-*•])\s", line)
+    return None if not m else "number" if m.group(1) else "bullet"
 
 
 def blockers(body):
-    """Blockers in the blockers block of a packet; `none` and `-` are no blocker.
+    """Blockers in the blockers block of a packet; `none`, also with a remark or a list of closed ones under it, is no blocker.
 
-    A line set deeper than the first blocker and without ` | ` fields is its proof (expected, seen), not another blocker.
+    The first blocker sets the shape of the list: a line of another kind is its proof, and so is a line set deeper without
+    ` | ` fields. Any heading after the first blocker ends the block, also one the packet format does not know.
     """
-    n, inside, base = 0, False, None
+    n, inside, base, kind, loose = 0, False, None, None, False
     for line in body.splitlines():
         m = KEY.match(line)
         if m:
-            inside = m.group(1).lower() == "blockers"
-            line = m.group(2).strip()
+            inside = (m.group(1) or m.group(2) or m.group(3)).lower() == "blockers"
+            line = m.group(4).strip()
             base = None
-        if not inside or not line.strip() or re.fullmatch(r"\W*(none|no|nothing|n/a|0)?\W*", line.strip(), re.I):
+        if inside and base is None and NONE.match(line):
+            inside = False
+        if not inside or not re.search(r"\w", line) or re.fullmatch(r"\W*(none|no|nothing|n/a|0)\W*", line, re.I):
             continue
         indent = len(line) - len(line.lstrip())
         if base is None:
-            base = indent
-        elif indent > base and " | " not in line:
+            if m and line.endswith(":"):
+                continue  # "blockers: two, both in CSS:" introduces the list
+            base, kind, loose = indent, mark(line), bool(m) and not mark(line)
+        elif loose and mark(line):
+            base, kind, loose = indent, mark(line), False  # the first stood on the key line, the list goes on below it
+        elif not mark(line) and indent <= base and re.search(r":\s*$|^\s*\*\*[^*]+\*\*\W*$", line):
+            inside = False
+            continue
+        elif (indent > base and " | " not in line) or (indent <= base and mark(line) != kind):
             continue
         n += 1
     return n

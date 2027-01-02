@@ -61,7 +61,7 @@ Chúng tôi chọn 120.000 vì mức này vẫn có lợi khi việc bàn giao t
 | Trước | Bây giờ | Vì sao |
 |---|---|---|
 | Một prompt 7.400 token cho mọi agent, 59% trong đó chỉ dành cho Lead | 1.700 token cho tất cả; sổ tay của Lead là một file | Agent con phải trả tiền cho những luật mà nó phải bỏ qua |
-| Tình huống hiếm cũng luôn được nạp | Năm playbook, đọc khi gặp đúng tình huống | Phần lớn công việc không bao giờ cần đến |
+| Tình huống hiếm cũng luôn được nạp | Các playbook, đọc khi gặp đúng tình huống | Phần lớn công việc không bao giờ cần đến |
 | Trên hai file hoặc có đổi logic là phải lập đội | Lead tự làm đến 3 file nếu một lệnh kiểm tra chứng minh được kết quả | Lập đội có chi phí cố định: hai agent, prompt đầu của chúng, và vài lần đánh thức Lead |
 | Một builder có thể làm tiếp bốn ticket | Ticket mới thì builder mới; đo kích thước trước khi gọi lại | Ngữ cảnh cũ bị tính tiền ở mọi lượt gọi |
 | Kiểm tra nghiêm ngặt cho một số đường dẫn | Nghiêm ngặt cho các rủi ro được nêu tên, bất kể quy mô; bỏ bước review khi lệnh kiểm tra đã đủ chứng minh | Công sức kiểm tra dồn vào chỗ mà sai thì đắt |

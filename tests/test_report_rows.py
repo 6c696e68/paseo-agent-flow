@@ -42,6 +42,29 @@ class Blockers(unittest.TestCase):
         self.assertEqual(fr.blockers("blockers:\n- a | b | c | d\n\n- none\n- e | f | g | h\ncheck: x"), 2)
         self.assertEqual(fr.blockers("blockers:\n- a | b | c | d\n  - expected: x\n- e | f | g | h\ncheck: x"), 2)
 
+    def test_a_heading_with_a_remark_ends_the_block(self):
+        self.assertEqual(fr.blockers("blockers:\n- `a.css:3` | out 1 | unproven\n  - **Cause:** x\n\n"
+                                     "evidence (by reading the diff; browser not run):\n- 1: ok | pass\n- 2: ok | pass"), 1)
+
+    def test_an_unknown_heading_ends_the_block(self):
+        for head in ("Passed:", "**Passed**", "Everything else checked out:"):
+            self.assertEqual(fr.blockers("blockers:\n1. a | b\n2. c | d\n\n%s\n- e | f\n- g | h" % head), 2, head)
+
+    def test_headings_of_the_block_itself(self):
+        for head in ("**blockers**", "blockers (F = src/):", "blockers still open:", "blockers, worst first:"):
+            self.assertEqual(fr.blockers("%s\n1. a | b\n   - proof\n2. c | d" % head), 2, head)
+
+    def test_none_with_closed_ones_under_it(self):
+        self.assertEqual(fr.blockers("blockers: none. Both earlier blockers are resolved:\n- a | b\n- c | d"), 0)
+        self.assertEqual(fr.blockers("blockers: không"), 0)
+
+    def test_sub_lists_of_another_kind_are_no_blockers(self):
+        self.assertEqual(fr.blockers("blockers:\n1. too bright at:\n- a.css:1\n- b.css:2\n2. c | d"), 2)
+
+    def test_a_list_that_starts_on_the_key_line(self):
+        self.assertEqual(fr.blockers("blockers: a.js:3 | r | x | y\n- b.js:9 | r | x | y\n  - proof\n- c.js:1 | r | x | y"), 3)
+        self.assertEqual(fr.blockers("blockers: two, both in CSS:\n- a.css:1 | x\n- b.css:2 | y\nevidence: z"), 2)
+
     def test_bold_keys(self):
         self.assertEqual(fr.blockers("**status:** defect\n**blockers:**\n- a | b | c | d\n**evidence:** e | f"), 1)
 

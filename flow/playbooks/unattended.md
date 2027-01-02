@@ -2,9 +2,9 @@
 
 ## Before the first launch
 
-Post the contract in one message and start. Ask only if a field cannot be filled.
+Start, and post the contract in the message that ends the first dispatch. Ask only if a field cannot be filled.
 
-- The brief of lead.md: goal, parts, what differs, and the finish condition as accept commands. A duration is not a finish condition.
+- The brief of lead.md, in its wider reading, with the finish condition as accept commands. A duration is not a finish condition.
 - Allowed: commits on `paseo/*` branches (worktree.md, one branch for the task). Without a usable worktree: tickets in order in the tree, uncommitted.
 - Not allowed without the user's word: push, PR, deploy, publish, real data, money, deleting data.
 - What happens at the usage limit: check the host's budget tool if there is one. Children are usually not resumed after a limit; you may be.

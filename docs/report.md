@@ -61,7 +61,7 @@ This is an estimate. It assumes the new session does the same work in the same n
 | Before | Now | Why |
 |---|---|---|
 | One prompt of 7,400 tokens in every agent, 59% of it only for the Lead | 1,700 tokens for all; the Lead's playbook is a file | Children paid for rules they had to ignore |
-| Rare cases always loaded | Five playbooks, read when the case occurs | Most tasks never need them |
+| Rare cases always loaded | Playbooks, read when the case occurs | Most tasks never need them |
 | Two files or any logic change started a team | The Lead works alone up to 3 files if one check proves the result | A team has a fixed price: two agents, their first prompts, several wake-ups of the Lead |
 | A builder could be reused for four tickets | New ticket, new builder; the size is checked before a resume | Old context is paid for on every request |
 | Strict review for some paths | Strict for named risks at any size; no review where a check proves the change | Review effort goes where a mistake is expensive |

@@ -25,3 +25,7 @@ On a quota error the replacement must sit on another pool.
    - Reviewer-ui: close on the builder's check and put `ui unverified` first in the report.
 
 Crash resumes do not count as fix rounds.
+
+## Compacting a builder instead of replacing it
+
+Once per builder, in the middle of a ticket, when what it learned is neither in the files nor in its packet and learning it again would cost more than reading its whole window at full price. In one turn make two `send_agent_prompt` calls: first exactly `/compact`, then the next step. Leave `activeTurnBehavior` out of both: with `queue` they are joined and the next step is lost. A finish notice that repeats the old packet comes from the compaction: end the turn, the real one follows. Over the limit again: new child, smaller ticket.
